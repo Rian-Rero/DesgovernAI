@@ -130,6 +130,14 @@ class MissionOptionsTests(unittest.TestCase):
         self.assertTrue(label.endswith("_sem-refino_partida-antiga"), label)
         self.assertTrue(gui.command_label(gui.build_main_command({"throttle_offset": "0.28"})).endswith("_acel0.28"))
 
+    def test_fast_camera_reaches_main(self):
+        self.assertNotIn("--camera-mjpg", gui.build_main_command({}))
+        command = gui.build_main_command({"fast_camera": True})
+        settings = parsed(command)
+        self.assertEqual(settings["camera_settings"]["fourcc"], "MJPG")
+        self.assertEqual(settings["camera_settings"]["fps"], 60.)
+        self.assertIn("camera-mjpg", gui.command_label(command))
+
     def test_stanley_gain_reaches_main(self):
         self.assertNotIn("stanley_gain", parsed(gui.build_main_command({})))  # 2.5: padrao do main.py
         self.assertEqual(parsed(gui.build_main_command({"stanley_gain": "3,0"}))["stanley_gain"], 3.)

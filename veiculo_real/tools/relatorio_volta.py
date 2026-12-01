@@ -11,6 +11,8 @@ Por volta, do car.csv (+ cones_summary.json e cones_debug.jsonl):
 - engasgo: segundos com o acelerador e a velocidade oscilando juntos (> 0,25);
 - pedaladas: o esterco indo e voltando (mais de 8 graus em 0,5 s);
 - ArUco: buscas, quadros com placa e confirmacoes;
+- idade da imagem ao chegar ao controle, por etapa (camera/USB, deteccao,
+  geometria, fila entre processos, espera ate o controle usar);
 - laco de controle: periodo mediano e p99 (com 2 auxiliares da visao o
   controle fica num nucleo so: confira que nao atrasou).
 """
@@ -152,18 +154,35 @@ def report(folder):
     aruco = column(data, 'aruco_state')
     confirmations = int(np.sum((aruco[1:] == 1) & (aruco[:-1] == 0)))
     scans = frames = 0
+    timing = {key: [] for key in ('idade', 'camera', 'deteccao', 'geometria', 'processamento')}
     debug = folder/'cones_debug.jsonl'
     if debug.exists():
         with debug.open(encoding='utf-8') as handle:
             for line in handle:
                 try:
-                    vision = json.loads(line).get('vision') or {}
+                    record = json.loads(line)
                 except ValueError:
                     continue
+                vision = record.get('vision') or {}
                 scans = max(scans, vision.get('aruco_scan') or 0)
                 frames += bool(vision.get('aruco'))
+                stamps = record.get('timing') or {}
+                age = (record.get('control') or {}).get('compensated_s')
+                values = (age, stamps.get('capture_s'), stamps.get('detection_s'), stamps.get('geometry_s'),
+                          stamps.get('processing_s'))
+                if all(isinstance(value, (int, float)) and math.isfinite(value) for value in values):
+                    for key, value in zip(timing, values):
+                        timing[key].append(1e3*value)
     result['aruco'] = {'buscas': scans, 'quadros_com_placa': frames, 'confirmacoes': confirmations,
                        'desligado': bool(np.all(aruco < 0)) if np.any(np.isfinite(aruco)) else None}
+    if timing['idade']:
+        median = {key: float(np.median(values)) for key, values in timing.items()}
+        result['atraso_imagem_ms'] = {
+            'idade': round(median['idade']), 'p90': round(float(np.percentile(timing['idade'], 90))),
+            'camera': round(median['camera']), 'deteccao': round(median['deteccao']),
+            'geometria': round(median['geometria']),
+            'fila': round(max(0., median['processamento'] - median['deteccao'] - median['geometria'])),
+            'ate_controle': round(max(0., median['idade'] - median['camera'] - median['processamento']))}
     period = np.diff(data['t'])
     period = period[np.isfinite(period) & (period > 0)]
     result['laco_controle_ms'] = {'mediana': round(1e3*float(np.median(period)), 1) if len(period) else None,
@@ -197,6 +216,12 @@ def text(result):
                  f" auxiliares {vision['auxiliares']}, nucleos {vision['nucleos']},"
                  f" numba {'?' if vision['numba'] is None else ('sim' if vision['numba'] else 'nao')},"
                  f" ganho Stanley {vision['ganho_stanley']}")
+    delay = result.get('atraso_imagem_ms')
+    if delay:
+        budget = 'teto pela latencia ~{:.1f} m/s'.format(.5e3/max(delay['idade'], 1))
+        lines.append(f"   idade da imagem {delay['idade']} ms (p90 {delay['p90']}): camera {delay['camera']},"
+                     f" deteccao {delay['deteccao']}, geometria {delay['geometria']}, fila {delay['fila']},"
+                     f" ate o controle {delay['ate_controle']} ms | {budget}")
     if result['eventos']:
         lines.append('   eventos: ' + ', '.join(f'{k} {v}' for k, v in result['eventos'].items()))
     return '\n'.join(lines)

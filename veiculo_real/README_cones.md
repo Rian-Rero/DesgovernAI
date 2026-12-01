@@ -1927,3 +1927,24 @@ O que os logs mostraram (`python3 tools/relatorio_volta.py <voltas>`):
 - **Teto do ultrassom desligado por padrão.** A velocidade fica limitada só
   pelas curvas, pelo caminho visto e pela latência. A parada por obstáculo
   continua. `--teto-ultrassom` ou a caixa da GUI ligam o teto de novo.
+
+### Atraso da imagem: de onde vem
+
+O relatório (`tools/relatorio_volta.py`) agora quebra a idade da imagem por
+etapa e mostra o teto de velocidade que ela impõe (0,5 m ÷ idade):
+
+| volta | idade | câmera/USB | detecção | geometria | fila | até o controle | teto |
+|---|---|---|---|---|---|---|---|
+| 182039 (zip 7) | 134 ms | 34 | 46 | 15 | 13 | 27 | ~3,7 m/s |
+| 191239 (zip 9) | 255 ms | 36 | 71 | 15 | **88** | 45 | ~2,0 m/s |
+
+A fila de 88 ms era o ArUco do Codex no processo da visão, já corrigido.
+
+- **2 auxiliares (padrão):** um auxiliar livre pega o quadro assim que ele
+  chega, e o ArUco sai do processo da visão.
+- **`--camera-mjpg --camera-fps 60`** (caixa "Câmera MJPG 60 q/s" na GUI): o
+  quadro comprimido atravessa a USB mais depressa e, se a webcam tiver o modo,
+  chega a cada 17 ms em vez de 33. O início da missão mostra o que a webcam
+  aceitou (`Camera: ... fps=... formato=...`). Os modos da webcam aparecem em
+  `v4l2-ctl -d /dev/video0 --list-formats-ext`. Não foi testado no carro:
+  confira se as cores dos cones continuam boas.

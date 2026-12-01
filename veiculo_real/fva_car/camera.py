@@ -131,10 +131,11 @@ class Camera:
 			self.cap.set(cv2.CAP_PROP_AUTO_WB, 1 if auto_wb else 0)
 		if wb_temperature is not None:
 			self.cap.set(cv2.CAP_PROP_WB_TEMPERATURE, float(wb_temperature))
-		print("Camera: exposicao={} auto_exp={} auto_wb={} wb={} fps={}".format(
+		print("Camera: exposicao={} auto_exp={} auto_wb={} wb={} fps={} formato={}".format(
 			"auto" if exposure in (None, "auto") else self.cap.get(cv2.CAP_PROP_EXPOSURE),
 			self.cap.get(cv2.CAP_PROP_AUTO_EXPOSURE), self.cap.get(cv2.CAP_PROP_AUTO_WB),
-			self.cap.get(cv2.CAP_PROP_WB_TEMPERATURE), self.cap.get(cv2.CAP_PROP_FPS)), flush=True)
+			self.cap.get(cv2.CAP_PROP_WB_TEMPERATURE), self.cap.get(cv2.CAP_PROP_FPS),
+			self.fourcc_name()), flush=True)
 
 	########################################
 	# procura uma camera disponivel
@@ -157,6 +158,15 @@ class Camera:
 	
 	########################################
 	# pega taxa de quadros configurada
+	def fourcc_name(self):
+		"""Codec que a webcam esta usando de fato (ex.: YUYV, MJPG)."""
+		try:
+			code = int(self.cap.get(cv2.CAP_PROP_FOURCC))
+		except (cv2.error, TypeError, ValueError):
+			return "?"
+		name = "".join(chr((code >> (8*k)) & 0xFF) for k in range(4))
+		return name if name.isprintable() and name.strip() else "?"
+
 	def get_fps(self):
 		return self.cap.get(cv2.CAP_PROP_FPS)
 

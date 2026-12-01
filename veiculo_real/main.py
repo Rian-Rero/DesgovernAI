@@ -1102,6 +1102,7 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                               "vision": getattr(vision, "cpu_cores", None),
                               "workers": worker_cores},
                 "vision_workers": len(getattr(vision, "workers", []) or []),
+                "camera": dict(config.get("camera_settings") or {}),
                 "speed_policy": follower.speed_policy,
                 "loss_policy": follower.loss_policy,
                 # Deteccao compilada? (01/12: os logs nao diziam se o numba estava no Pi)
@@ -1665,8 +1666,14 @@ def main():
                         help="Cones, perda de cones: 'distancia' segue o caminho ja visto enquanto ele cobrir"
                              " o carro (padrao); 'quadros' e o hold antigo por quadros perdidos")
     parser.add_argument("--auxiliares", type=int, choices=(1, 2, 3), metavar="N",
-                        help="Processos auxiliares da deteccao de cones (padrao 1). 2: o controle fica so no"
-                             " nucleo 0 e o 2o auxiliar usa o 1 (mais quadros por segundo; ver README)")
+                        help="Processos auxiliares da deteccao de cones (padrao 2: o controle fica so no"
+                             " nucleo 0 e o 2o auxiliar usa o 1). 1: controle com 2 nucleos, menos quadros/s")
+    parser.add_argument("--camera-mjpg", action="store_true",
+                        help="Webcam em MJPG (comprimido): o quadro atravessa a USB mais depressa que no"
+                             " YUYV (padrao de muitas webcams) e libera mais quadros/s em 640x480")
+    parser.add_argument("--camera-fps", type=float, metavar="Q",
+                        help="Quadros/s pedidos a webcam (padrao 30). O driver usa o modo mais proximo:"
+                             " confira 'Camera: ... fps=' no inicio da missao")
     parser.add_argument("--sem-pipeline", action="store_true",
                         help="Visao sequencial, sem o processo auxiliar (vision_workers = 0)")
     parser.add_argument("--sem-nucleos", action="store_true",
@@ -1801,6 +1808,15 @@ def main():
         settings["loss_policy"] = args.politica_perda
     if args.auxiliares is not None:
         settings["vision_workers"] = args.auxiliares
+    if args.camera_mjpg or args.camera_fps is not None:
+        camera = dict(parameters.get("camera_settings") or {})
+        if args.camera_mjpg:
+            camera["fourcc"] = "MJPG"
+        if args.camera_fps is not None:
+            if not 5 <= args.camera_fps <= 120:
+                parser.error("--camera-fps deve estar entre 5 e 120")
+            camera["fps"] = args.camera_fps
+        settings["camera_settings"] = camera
     if args.sem_pipeline:
         settings["vision_workers"] = 0
     if args.sem_nucleos:
