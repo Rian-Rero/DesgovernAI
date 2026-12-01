@@ -55,6 +55,13 @@ KI_VEL = 0.6
 # Enquanto anda com referencia, o acelerador nao cai abaixo desta fracao do
 # feedforward: o carro rola em vez de parar e grudar. 0 desliga.
 THROTTLE_FLOOR = 0.6
+# O piso some quando o carro esta bem ACIMA da referencia e rapido (reta antes
+# da curva): zip 10 de 01/12, com o piso o carro so perdia 0,1-0,25 m/s^2 com a
+# vref la embaixo (a previa supoe 0,5) e chegava rapido demais na curva. Some
+# entre FLOOR_RELEASE_EXCESS e o dobro acima da vref, e so acima de
+# FLOOR_RELEASE_SPEED (devagar, em curva, solto o carro para e engasga: 26/11).
+FLOOR_RELEASE_EXCESS = 0.25   # m/s acima da vref
+FLOOR_RELEASE_SPEED = (0.7, 0.9)  # m/s: abaixo do 1o nao solta; acima do 2o, solta inteiro
 MOVING_SPEED = 0.05     # m/s: abaixo disto o carro esta parado (atrito estatico)
 # Feedforward = throttle de regime: THROTTLE_FF_OFFSET + THROTTLE_FF_GAIN*vref.
 # Nos 11 ensaios de 10/11 (trechos em regime) o throttle foi ~0,42 a 0,3 m/s,
@@ -549,7 +556,11 @@ class Car:
         floor = getattr(self, "throttle_floor", 0.0)
         if floor > 0.0 and vref_abs > 0.15 and moving:
             # Rola em vez de parar: solto, em curva, o carro para em ~0,15 s.
-            u = max(u, floor * feedforward)
+            # Muito acima da referencia e rapido, solta para conseguir reduzir.
+            low, high = FLOOR_RELEASE_SPEED
+            release = (np.clip((v_abs - vref_abs - FLOOR_RELEASE_EXCESS) / FLOOR_RELEASE_EXCESS, 0.0, 1.0)
+                       * np.clip((v_abs - low) / (high - low), 0.0, 1.0))
+            u = max(u, floor * feedforward * (1.0 - float(release)))
 
         self.set_u(u)
         # Em regime (na referencia, sem saturar, sem acelerar): o throttle aplicado

@@ -1452,12 +1452,22 @@ class RealStanleyFollower:
             # Julga cada quadro uma vez, embora ele sirva a varios passos.
             self.frame_at = observation.timestamp
             elapsed = float(now) - self.line_seen_at if self.line_memory is not None else math.nan
+            # Politica 'distancia': confia no caminho ja visto ate ele acabar.
+            trusted = (self.loss_policy == 'distancia' and self.trust_seen_path
+                       and self._committed_remaining(float(now)) > self.known_margin)
             # Reencontrando a faixa apos quadros sem deteccao (busca), a previsao
-            # ja nao e referencia confiavel: aceita a faixa que voltar.
-            jump = (self.missed_frames == 0 and 0. <= elapsed <= self.loss_tolerance
-                    and (speed_limit <= self.line_speed_limit or self.loss_policy == 'distancia'))
+            # ja nao e referencia confiavel: aceita a faixa que voltar. EXCETO com
+            # caminho ja visto a frente (zip 10 de 01/12, curva fechada com uma
+            # pessoa tapando cones): um quadro sem cones e o seguinte, do mapa/SVM,
+            # entrava sem conferir, com a curva para o lado ERRADO (+1,0 -> -0,9
+            # 1/m), e o carro saia da curva. Agora ele e comparado com o caminho
+            # ja visto levado pela odometria.
+            recheck = trusted and self.missed_frames > 0 and self.odometry is not None
+            jump = recheck or (self.missed_frames == 0 and 0. <= elapsed <= self.loss_tolerance
+                               and (speed_limit <= self.line_speed_limit or self.loss_policy == 'distancia'))
             if jump:
-                expected = self._predict_line(self.line_memory, car, elapsed)
+                held = self._hold_committed(car, float(now)) if recheck else None
+                expected = held[0] if held is not None else self._predict_line(self.line_memory, car, elapsed)
                 measured = errors[:2]
                 if self.compensate_latency and age > 0:
                     measured = self._predict_line(errors, car, min(age, MAX_LATENCY_COMPENSATION))[:2]
@@ -1470,9 +1480,6 @@ class RealStanleyFollower:
                         or (self.loss_policy == 'distancia'
                             and abs(errors[2] - expected[2]) > self.max_curvature_jump))
             self.rejected_frames = self.rejected_frames + 1 if jump else 0
-            # Politica 'distancia': confia no caminho ja visto ate ele acabar.
-            trusted = (self.loss_policy == 'distancia' and self.trust_seen_path
-                       and self._committed_remaining(float(now)) > self.known_margin)
             self.frame_rejected = jump and (self.rejected_frames <= MAX_REJECTED_FRAMES or trusted)
         outlier = line_seen and self.frame_rejected
         if outlier:
@@ -1536,6 +1543,12 @@ class RealStanleyFollower:
             # Caminho visto a partir do eixo NA FOTO; descontado o andado ate agora.
             speed_now = abs(float(car.v)) if finite_sample else 0.
             self.known_now = max(0., known - speed_now*compensated)
+            # Quadro aceito (concorda com o caminho anterior) nao ENCURTA o caminho
+            # ja visto. Zip 10 de 01/12: na curva fechada, um quadro "Corredor pela
+            # memoria" (sem cones novos, caminho curto) trocava 1,17 m restantes
+            # por quase nada e o controle desligava no meio da curva.
+            if self.committed is not None and math.isfinite(now):
+                self.known_now = max(self.known_now, self._committed_remaining(float(now)))
             self.committed = (errors, self.path_dkappa, float(now), self.known_now)
             self.hold_travel = 0.
         elif self.sign_trusting:

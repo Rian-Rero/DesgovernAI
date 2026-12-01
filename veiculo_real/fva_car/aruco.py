@@ -35,6 +35,11 @@ STILL_SPEED = .05      # m/s: abaixo disto o carro esta parado (conta hold_s)
 STILL_TIMEOUT_S = 3.   # s: sem chegar a STILL_SPEED, conta hold_s depois disto
 APPROACH_CRAWL_S = .6  # s em approach_speed no fim do perfil de aproximacao
 DISTINCT_SIGN_M = 1.0  # tolerancia da localizacao de leituras da mesma placa
+# Outra placa de mesmo ID so depois de o carro andar isto desde a liberacao
+# (odometria). Zip 10 de 01/12: saindo da curva fechada, a MESMA placa, vista de
+# outro angulo, ficou a mais de 1 m da posicao estimada antes e o carro parou
+# de novo 1,9 m depois.
+DISTINCT_TRAVEL_M = 2.0
 STATES = ("LIVRE", "APROXIMANDO", "PARADO", "SAINDO")
 
 
@@ -171,6 +176,8 @@ class SignController:
         self.front_half_width_m = float(front_half_width_m)
         self.max_frame_age = float(max_frame_age)
         self.sign_world = None  # posicao da placa no referencial da odometria (media ponderada)
+        self.last_pose = None     # ultima pose recebida (a da liberacao conta DISTINCT_TRAVEL_M)
+        self.release_pose = None
         self.sign_weight = 0.
 
     def _front(self, pose):
@@ -277,7 +284,8 @@ class SignController:
                         world = self._world_position(marker, capture_pose)
                         previous = self._relative_position(pose) if self.state == "SAINDO" else None
                         distinct = (previous is not None and previous[0] < -.30 and world is not None and marker.x > 0.
-                                    and np.linalg.norm(world - self.sign_world) >= DISTINCT_SIGN_M)
+                                    and np.linalg.norm(world - self.sign_world) >= DISTINCT_SIGN_M
+                                    and self._since_release(pose) >= DISTINCT_TRAVEL_M)
                         armed = self.state == "LIVRE" and now >= self.ignore_until.get(marker.marker_id, -1)
                         if armed or distinct:
                             self.state, self.marker_id = "APROXIMANDO", marker.marker_id
@@ -303,6 +311,8 @@ class SignController:
 
     def update(self, observation, now, pose=None, pose_at=None, speed=math.nan, marker_observations=()):
         """Processa as leituras da placa e calcula o comando pela trajetoria atual."""
+        if pose is not None:
+            self.last_pose = pose
         if self.state == "SAINDO" and now >= self.ignore_until.get(self.marker_id, -1):
             self.state = "LIVRE"
         message = ""
@@ -339,6 +349,12 @@ class SignController:
                                in_path=in_path, cone_position=position)
         return SignCommand(self.state, math.inf, self.marker_id, message)
 
+    def _since_release(self, pose):
+        """Distancia (m, em linha reta) da pose da liberacao ate agora; inf sem poses."""
+        if pose is None or self.release_pose is None:
+            return math.inf
+        return math.hypot(float(pose[0]) - float(self.release_pose[0]), float(pose[1]) - float(self.release_pose[1]))
+
     def stopped(self, now):
         """Trava a parada da placa, pela visao ou pelo ultrassom."""
         if self.state == "APROXIMANDO":
@@ -351,6 +367,7 @@ class SignController:
         if self.state not in ("PARADO", "APROXIMANDO"):
             return ""
         self.ignore_until[self.marker_id] = now + self.ignore_s
+        self.release_pose = self.last_pose
         self.state, self.seen = "SAINDO", {}
         self.recent.clear()
         return f"PARE (ArUco {self.marker_id}) liberado: ignorando esta placa por {self.ignore_s:.0f} s"

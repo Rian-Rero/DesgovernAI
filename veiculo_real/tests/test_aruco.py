@@ -120,7 +120,10 @@ class StopSignTests(unittest.TestCase):
         self.assertEqual(signs.update(seen(2.2), 2.2, pose, speed=0.).state, 'SAINDO')
         self.assertEqual(signs.update(seen(2.3, first), 2.3, pose, lambda _: pose, .2).state, 'SAINDO')
         second = Marker(1, 330, 360, 16, 2., -.7)
-        advanced = (.65, 0., 0.)
+        # Zip 10 (01/12): perto da primeira, e a MESMA placa vista de outro angulo.
+        near = (1.2, 0., 0.)
+        self.assertEqual(signs.update(seen(2.4, second), 2.4, near, lambda _: near, .4).state, 'SAINDO')
+        advanced = (2.1, 0., 0.)
         command = signs.update(seen(2.5, second), 2.5, advanced, lambda _: advanced, .4)
         self.assertEqual(command.state, 'APROXIMANDO')
         self.assertGreater(command.remaining_m, 1.5)

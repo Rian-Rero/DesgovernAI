@@ -135,7 +135,7 @@ class MissionOptionsTests(unittest.TestCase):
         command = gui.build_main_command({"fast_camera": True})
         settings = parsed(command)
         self.assertEqual(settings["camera_settings"]["fourcc"], "MJPG")
-        self.assertEqual(settings["camera_settings"]["fps"], 60.)
+        self.assertNotIn("fps", settings["camera_settings"])   # a webcam do carro so tem 30 q/s
         self.assertIn("camera-mjpg", gui.command_label(command))
 
     def test_stanley_gain_reaches_main(self):

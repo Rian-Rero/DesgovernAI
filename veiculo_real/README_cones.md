@@ -1942,9 +1942,44 @@ A fila de 88 ms era o ArUco do Codex no processo da visão, já corrigido.
 
 - **2 auxiliares (padrão):** um auxiliar livre pega o quadro assim que ele
   chega, e o ArUco sai do processo da visão.
-- **`--camera-mjpg --camera-fps 60`** (caixa "Câmera MJPG 60 q/s" na GUI): o
-  quadro comprimido atravessa a USB mais depressa e, se a webcam tiver o modo,
-  chega a cada 17 ms em vez de 33. O início da missão mostra o que a webcam
-  aceitou (`Camera: ... fps=... formato=...`). Os modos da webcam aparecem em
-  `v4l2-ctl -d /dev/video0 --list-formats-ext`. Não foi testado no carro:
-  confira se as cores dos cones continuam boas.
+- **`--camera-mjpg`** (caixa "Câmera em MJPG" na GUI). A webcam do carro
+  (`v4l2-ctl --list-formats-ext`, 01/12) tem no máximo **30 q/s** em todos os
+  modos: não existe 60. Em 640x480 ela oferece YUYV (sem compressão, ~600 kB
+  por quadro, o que o OpenCV escolhe por padrão) e MJPG. Em MJPG o quadro
+  atravessa a USB mais depressa, mas o Pi gasta alguns ms para descomprimir.
+  O ganho só se sabe medindo: rode uma volta com a caixa e outra sem, e compare
+  a coluna "camera" da linha "idade da imagem" do relatório (hoje 34–36 ms). O
+  início da missão mostra o formato em uso (`Camera: ... fps=30 formato=MJPG`).
+  Capturar direto em 320x240 diminuiria ainda mais a USB, mas o ArUco usa o
+  quadro de 640x480 para achar placas pequenas e longe.
+
+## 01/12, 19h48–20h00 (zip 10): curva fechada, piso do acelerador e núcleos
+
+Todas as 11 voltas terminaram travadas pelo ultrassom. As voltas curtas
+(194803, 195859, 195932) pararam no mesmo ponto, ~7 s após a largada, na curva
+fechada à esquerda, com uma pessoa andando dentro da pista e tapando cones.
+
+- **Quadro que volta depois de uma falha** (`fva_car/lateral.py`). Depois de
+  um único quadro sem cones, o próximo era aceito sem conferir o salto. Nessa
+  curva, o próximo veio do mapa/SVM com a curva para a direita (+1,0 → −0,9
+  1/m), ainda com ~1,1 m de caminho já visto à frente. O carro virou para
+  fora. Agora, enquanto houver caminho já visto, o quadro que volta é comparado
+  com esse caminho, levado pela odometria.
+- **Quadro curto não encurta o caminho já visto.** Um quadro "Corredor pela
+  memória" (caminho conhecido quase zero) trocava 1,17 m restantes por nada: o
+  controle cortava o acelerador e desligava no meio da curva (194835).
+- **Piso do acelerador** (`fva_car/car.py`). Com a vref lá embaixo, o carro só
+  perdia 0,1–0,25 m/s² (119 trechos), porque o piso mantinha u em 0,24–0,33. A
+  prévia supõe 0,5 m/s², então o carro chegava rápido demais na curva (1,0 m/s
+  com vref 0,35). O piso agora solta acima de 0,7–0,9 m/s, quando o carro está
+  0,25–0,5 m/s acima da vref. Devagar, continua igual (engasgo de 26/11).
+- **Núcleos.** O padrão `cpu_cores` fixava o controle em 0–1, então com 2
+  auxiliares os dois dividiam 2–3 com a visão (17 q/s, fila de 52 ms). Agora é
+  automático: com 2 auxiliares, o controle fica no 0 e o 2º auxiliar no 1.
+- **Mesma placa duas vezes.** Saindo da curva, a mesma placa ArUco foi tomada
+  por outra (1,9 m depois, 61° de giro) e o carro parou de novo. Uma placa de
+  mesmo ID agora só vale como nova depois de 2 m andados desde a liberação.
+- **Relatório:** o trecho seguindo o caminho de antes da placa (`sign_trust`)
+  não conta mais como perda.
+- **Na GUI:** o ganho do Stanley continuou em 1,5 (o padrão é 2,5). A webcam só
+  tem 30 q/s: a caixa de câmera agora pede só MJPG.

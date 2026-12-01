@@ -309,10 +309,12 @@ parameters = {
     # Velocidade limitada pelo atraso da imagem: v <= isto / idade media (m). Com
     # 0,3 s de atraso (ensaios de 10/11) da ~1 m/s; com a visao rapida, nao limita.
     "latency_speed_budget_m": 0.5,
-    # Nucleos do Pi 4: controle (e gravacao/transmissao) em 0-1, processo de visao
-    # em 2-3, sem um roubar o nucleo do outro (fva_car/system_health.py). So com
-    # a visao em processo e 4+ nucleos. False: o sistema escolhe (--sem-nucleos).
-    "cpu_cores": {"control": [0, 1], "vision": [2, 3]},
+    # Nucleos do Pi 4 (fva_car/system_health.core_layout): visao em 2-3; controle
+    # em 0-1 com 1 auxiliar, ou so no 0 com 2 auxiliares (o 2o auxiliar fica com
+    # o 1). So com a visao em processo e 4+ nucleos. False: o sistema escolhe
+    # (--sem-nucleos). Ate 01/12 este padrao FIXAVA o controle em 0-1: com 2
+    # auxiliares os dois dividiam 2-3 com a visao (zip 10: 17 q/s, fila 52 ms).
+    "cpu_cores": True,
     # Temperatura, clock e limitacao do Pi a cada 2 s, no resumo da volta.
     "health_monitor": True,
     # Placas ArUco (DICT_5X5_100, como camera.py; fva_car/aruco.py). Acao por ID:
@@ -1672,8 +1674,8 @@ def main():
                         help="Webcam em MJPG (comprimido): o quadro atravessa a USB mais depressa que no"
                              " YUYV (padrao de muitas webcams) e libera mais quadros/s em 640x480")
     parser.add_argument("--camera-fps", type=float, metavar="Q",
-                        help="Quadros/s pedidos a webcam (padrao 30). O driver usa o modo mais proximo:"
-                             " confira 'Camera: ... fps=' no inicio da missao")
+                        help="Quadros/s pedidos a webcam (padrao 30; a do carro so tem 30 em 640x480). O"
+                             " driver usa o modo mais proximo: confira 'Camera: ... fps=' no inicio da missao")
     parser.add_argument("--sem-pipeline", action="store_true",
                         help="Visao sequencial, sem o processo auxiliar (vision_workers = 0)")
     parser.add_argument("--sem-nucleos", action="store_true",

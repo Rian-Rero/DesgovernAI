@@ -89,7 +89,7 @@ MISSION_DEFAULTS = {
     "path_memory": True,  # False: --memoria-tracado 0 (sem a memoria contra o esterco "pedalando")
     "max_speed": False,  # True: --politica-velocidade distancia (sem os tetos de cautela da visao)
     "one_worker": False,  # True: --auxiliares 1 (visao com 1 auxiliar; controle com 2 nucleos)
-    "fast_camera": False,  # True: --camera-mjpg --camera-fps 60 (menos atraso na USB, se a webcam suportar)
+    "fast_camera": False,  # True: --camera-mjpg (quadro comprimido na USB; a webcam do carro so tem 30 q/s)
     "stanley_gain": "2.5",  # --stanley-gain (ganho k do Stanley; 2.5 e o padrao do main.py)
     "racing_line": "0.15",  # --abrir-curva (m para fora antes da curva; 0.15 e o padrao do main.py)
     "mission_time": "50",  # --tempo (s): a missao acaba sozinha depois disto
@@ -194,7 +194,7 @@ def build_main_command(options: dict) -> str:
     if o["speed_cap"]:
         parts.append("--teto-ultrassom")
     if o.get("fast_camera"):
-        parts.append("--camera-mjpg --camera-fps 60")
+        parts.append("--camera-mjpg")
     if not o["cpu_cores"]:
         parts.append("--sem-nucleos")
     if not o["imu"]:
@@ -1863,7 +1863,7 @@ class RsyncGUI(tk.Tk):
             ("path_memory", "Memória do traçado (sem pedalar)"),
             ("max_speed", "Velocidade máxima (sem tetos de cautela)"),
             ("one_worker", "Visão com 1 auxiliar (controle com 2 núcleos)"),
-            ("fast_camera", "Câmera MJPG 60 q/s (menos atraso)"),
+            ("fast_camera", "Câmera em MJPG (teste de atraso)"),
         )
         for index, (key, label) in enumerate(items):
             check = ttk.Checkbutton(checks, text=label, variable=self.mission_vars[key])

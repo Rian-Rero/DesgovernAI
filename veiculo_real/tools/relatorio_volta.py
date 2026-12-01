@@ -132,7 +132,8 @@ def report(folder):
     total = max(sum(limits.values()), 1e-9)
     result['limitou_vref'] = {key: round(value/total, 3) for key, value in sorted(limits.items(), key=lambda kv: -kv[1])}
     # Perdas e desligamentos com o carro andando.
-    hold = column(data, 'line_hold') == 1
+    # Seguindo o caminho de antes da parada da placa (sign_trust) nao e perda.
+    hold = (column(data, 'line_hold') == 1) & (column(data, 'sign_trust') != 1)
     losses = episodes(hold, t)
     off = episodes((column(data, 'lateral_active') == 0) & (v > .2) & (column(data, 'obstacle_stop') != 1)
                    & (t > 1.), t)

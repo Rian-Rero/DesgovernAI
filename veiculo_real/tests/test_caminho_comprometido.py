@@ -143,6 +143,50 @@ class LossByDistanceTests(unittest.TestCase):
         self.assertAlmostEqual(drive.car.log.call_args.kwargs['known_path_m'], drive.follow.known_now)
 
 
+class ReturningFrameTests(unittest.TestCase):
+    """Zip 10 (01/12): curva fechada a esquerda, uma pessoa tapando cones. Um
+    quadro sem cones e o seguinte (mapa/SVM) dizia curva a DIREITA; era aceito
+    sem conferir e o carro saia da curva."""
+    FLIPPED = (.1, -.5, -.9)
+
+    def test_frame_after_a_gap_is_checked_against_the_seen_path(self):
+        drive = Drive(follower(), known=3.)
+        for _ in range(30):
+            drive.step(errors=(0., 0., KAPPA))
+        before = drive.steer
+        self.assertGreater(before, .1)
+        for _ in range(4):                      # um quadro sem cones
+            drive.step(seen=False)
+        for _ in range(12):                     # quadros com a curva invertida
+            drive.step(errors=self.FLIPPED)
+            self.assertGreater(drive.steer, .5*before)
+        self.assertIn('salto', drive.follow.status)
+
+    def test_without_seen_path_the_returning_frame_is_accepted(self):
+        drive = Drive(follower(), known=.35)    # caminho visto ja no fim
+        for _ in range(30):
+            drive.step(errors=(0., 0., KAPPA))
+        for _ in range(4):
+            drive.step(seen=False)
+        for _ in range(40):
+            drive.step(errors=self.FLIPPED)
+        self.assertNotIn('salto', drive.follow.status)
+        self.assertLess(drive.steer, 0.)        # sem caminho visto: a visao manda
+
+
+class ShortFrameTests(unittest.TestCase):
+    def test_short_but_consistent_frame_keeps_the_longer_seen_path(self):
+        # Zip 10 (01/12): "Corredor pela memoria" com caminho curto no meio da curva.
+        drive = Drive(follower(), known=2.)
+        for _ in range(20):
+            drive.step(errors=(0., 0., KAPPA))
+        drive.known = .2
+        for _ in range(10):
+            self.assertTrue(drive.step(errors=(0., 0., KAPPA)))
+        self.assertGreater(drive.follow.known_now, 1.)
+        self.assertNotIn('esgotado', drive.follow.status)
+
+
 class SignStopInCurveTests(unittest.TestCase):
     """ArUco PARE numa curva fechada (ensaios de 01/12, zips 7-9): parado, o rumo
     estimado derivava para fora (-0,6 a -2 rad) e a roda virava para FORA da
