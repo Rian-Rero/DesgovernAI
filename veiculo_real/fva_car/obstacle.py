@@ -37,6 +37,13 @@ STRAIGHT_MIN_LATERAL_M = CAR_HALF_WIDTH_M + .05 + .07
 STRAIGHT_MAX_BEARING_DEG = 45.  # feixe largo do HC-SR04 com cone perto
 STRAIGHT_RANGE_TOLERANCE_M = .25
 SENSOR_X_M = 0.           # ultrassom (embaixo da camera) na linha do eixo dianteiro (medido em 19/11)
+# Eco ja aceito como cone da borda (ensaio 191739 de 01/12): na saida da curva
+# fechada o estimador "achata" a curva (kappa 1,0 -> 0,26 em 0,2 s) e o MESMO
+# eco, ignorado ate ali, virava obstaculo e travava o carro. Ele continua
+# ignorado por ate ECHO_MEMORY_S se nao se aproximar mais depressa que o carro
+# (obstaculo parado a frente) e nao estiver a menos de ECHO_MEMORY_MIN_M.
+ECHO_MEMORY_S = .4
+ECHO_MEMORY_MIN_M = .3
 MAX_AGE_S = .5            # estado da visao mais velho que isto nao serve
 ONE_OR_TWO_BORDERS = ('AMBAS', 'SO_EXTERNA', 'SO_INTERNA', 'UMA_BORDA_RETA', 'MEMORIA')
 RESUME_ECHO_TOLERANCE_M = .12
@@ -127,6 +134,18 @@ def resume_border_echo(distance, observation, steer_rad, now, wheelbase, front_o
     if clearance < STRAIGHT_MIN_LATERAL_M:
         return False, 'cone dentro da trajetoria da carroceria na retomada'
     return True, 'eco associado a cone da borda, fora da trajetoria de retomada'
+
+
+def remembered_border_echo(memory, distance, now, speed):
+    """O eco e o mesmo cone da borda aceito ha pouco? memory: (tempo, distancia)
+    da ultima aceitacao de curve_echo (mesmo relogio de now)."""
+    if memory is None or not math.isfinite(distance):
+        return False
+    elapsed = now - memory[0]
+    if not 0. <= elapsed <= ECHO_MEMORY_S or distance < ECHO_MEMORY_MIN_M:
+        return False
+    # Obstaculo parado a frente se aproxima a ~v; cone ao lado, bem mais devagar.
+    return distance >= memory[1] - max(0., speed)*elapsed - .05
 
 
 def curve_echo(distance, observation, steer_rad, speed, now):

@@ -82,15 +82,15 @@ MISSION_DEFAULTS = {
     "refine": True,  # False: --no-refine (base dos cones longe na imagem reduzida)
     "new_start": True,  # False: --old-start (partida como antes de 17/11, para comparar)
     "cone_map": True,  # False: --sem-mapa (mapa SLAM + tracado SVM de reserva)
-    "speed_cap": True,  # False: --sem-teto-ultrassom (teto ~2,8 m/s pela parada no ultrassom)
+    "speed_cap": False,  # True: --teto-ultrassom (teto ~2,8 m/s pela parada no ultrassom; desligado por padrao)
     "cpu_cores": True,  # False: --sem-nucleos (controle e visao sem nucleos fixos)
     "imu": True,  # False: --sem-imu (guinada pelo modelo da direcao)
     "aruco": True,  # False: --sem-aruco (placas ArUco: ID 1 = PARE)
     "path_memory": True,  # False: --memoria-tracado 0 (sem a memoria contra o esterco "pedalando")
     "max_speed": False,  # True: --politica-velocidade distancia (sem os tetos de cautela da visao)
     "one_worker": False,  # True: --auxiliares 1 (visao com 1 auxiliar; controle com 2 nucleos)
-    "stanley_gain": "3.0",  # --stanley-gain (ganho k do Stanley; 3.0 e o padrao do main.py)
-    "racing_line": "0.22",  # --abrir-curva (m para fora antes da curva; 0.22 e o padrao do main.py)
+    "stanley_gain": "2.5",  # --stanley-gain (ganho k do Stanley; 2.5 e o padrao do main.py)
+    "racing_line": "0.15",  # --abrir-curva (m para fora antes da curva; 0.15 e o padrao do main.py)
     "mission_time": "50",  # --tempo (s): a missao acaba sozinha depois disto
     "marker_side_cm": "",  # --placa-lado (cm na GUI): lado do quadrado preto do ArUco
     "marker_height_cm": "",  # --placa-altura (cm na GUI): altura do centro do ArUco
@@ -190,8 +190,8 @@ def build_main_command(options: dict) -> str:
             parts.append("--politica-velocidade distancia")
         if o.get("one_worker"):
             parts.append("--auxiliares 1")
-    if not o["speed_cap"]:
-        parts.append("--sem-teto-ultrassom")
+    if o["speed_cap"]:
+        parts.append("--teto-ultrassom")
     if not o["cpu_cores"]:
         parts.append("--sem-nucleos")
     if not o["imu"]:
@@ -478,8 +478,8 @@ def command_label(command: str) -> str:
                 parts.append("sem-refino")
             if "--sem-mapa" in options:
                 parts.append("sem-mapa")
-        if "--sem-teto-ultrassom" in options:
-            parts.append("sem-teto")
+        if "--teto-ultrassom" in options:
+            parts.append("teto-ultrassom")
         if "--sem-imu" in options:
             parts.append("sem-imu")
         if "--sem-aruco" in options:

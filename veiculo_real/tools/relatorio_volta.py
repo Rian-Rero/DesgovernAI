@@ -171,7 +171,8 @@ def report(folder):
                                   'acima_40ms': round(float(np.mean(period > .04)), 4) if len(period) else None}
     options = summary.get('options') or {}
     result['visao'] = {'fps': summary.get('vision_fps'), 'auxiliares': options.get('vision_workers'),
-                       'nucleos': options.get('cpu_cores')}
+                       'nucleos': options.get('cpu_cores'), 'numba': options.get('numba'),
+                       'ganho_stanley': options.get('stanley_gain', (summary.get('config') or {}).get('stanley_gain'))}
     result['eventos'] = summary.get('events', {})
     return result
 
@@ -193,7 +194,9 @@ def text(result):
     loop, vision = result['laco_controle_ms'], result['visao']
     lines.append(f"   laco de controle: {loop['mediana']} ms (p99 {loop['p99']} ms;"
                  f" {100*(loop['acima_40ms'] or 0):.1f}% acima de 40 ms) | visao {vision['fps']} q/s,"
-                 f" auxiliares {vision['auxiliares']}, nucleos {vision['nucleos']}")
+                 f" auxiliares {vision['auxiliares']}, nucleos {vision['nucleos']},"
+                 f" numba {'?' if vision['numba'] is None else ('sim' if vision['numba'] else 'nao')},"
+                 f" ganho Stanley {vision['ganho_stanley']}")
     if result['eventos']:
         lines.append('   eventos: ' + ', '.join(f'{k} {v}' for k, v in result['eventos'].items()))
     return '\n'.join(lines)

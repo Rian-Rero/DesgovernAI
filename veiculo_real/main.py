@@ -28,9 +28,10 @@ import cv2  # noqa: E402
 
 from fva_car.cone_debug import ConeDebugRecorder
 from fva_car.cones import RealConeDetector
-from fva_car.obstacle import curve_echo, resume_border_echo, sign_echo_matches
+from fva_car.obstacle import curve_echo, remembered_border_echo, resume_border_echo, sign_echo_matches
 from fva_car.throttle import AUTO_MAX_SPEED_M_S as MAX_VEL
 from fva_car.version import code_version
+
 from fva_car.odometry import PoseHistory, SharedPoseHistory
 from fva_car.vision_process import VisionProcess, capture_func, vision_func  # noqa: F401
 from fva_car.lateral import (
@@ -68,6 +69,15 @@ STOP_DECELERATION = 1.75  # m/s^2: ajuste experimental ja usado no veiculo
 # Abaixo disto a leitura do ultrassom e falha do sensor (ensaio de 10/11: 0,00 m
 # com nada a frente); um obstaculo real passa antes pela faixa de parada.
 ULTRASONIC_MIN_VALID_M = 0.03
+
+
+def numba_kernels():
+    """True se a deteccao de cones roda compilada (numba importou)."""
+    try:
+        from tools.cone_kernels import KERNELS
+    except Exception:  # noqa: BLE001 - sem tools/numba: caminho numpy
+        return False
+    return bool(KERNELS)
 
 parameters = {
     # Duracao maxima da missao (s): a volta acaba sozinha depois disto (ou antes,
@@ -121,7 +131,9 @@ parameters = {
     # 11 quadros/s, velocidade medida filtrada): k 1,5 -> 7,8 cm RMS, k 2,5 -> 5,8 cm,
     # sem toques; k 3 ainda melhor no simulador, mas o carro real tem mais ruido
     # (poucos cones por quadro): 2,5 deixa margem. --stanley-gain ajusta na pista.
-    "stanley_gain": 3.0,
+    # 01/12: 3,0 (Codex) dobrou as pedaladas no benchmark; nos ensaios a GUI
+    # mandava 1,0-1,5 (com 1,0 o carro andava ~9 cm fora do meio nas retas).
+    "stanley_gain": 2.5,
     # Trajetoria de curva (fva_car/lateral.py, _racing_line_offset): com curva a
     # frente, a referencia vai ate racing_line_m para FORA (abre antes da curva,
     # ve mais cones dela) e volta ao centro dentro dela (racing_inside 1: so abre;
@@ -129,10 +141,14 @@ parameters = {
     # 12 q/s: folga minima ate os cones 20 -> 29 cm e todas as voltas completas
     # (com ruido e erro de calibracao tambem). Em pista larga (>= 1,7 m) piorava:
     # some sozinho acima de racing_full_width_m. 0 desliga.
-    "racing_line_m": 0.22,
+    # Benchmark de 01/12 (tools/benchmark_controle.py, 20 sementes, 1,5-3 m/s):
+    # 0,22/0,10/0,18 s/2,5 m (Codex) -> 3-8 pedaladas e RMS 7-8 cm; 0,15/0,10/
+    # 0,3 s/2,0 m -> 1-3 pedaladas, todas as voltas, maior velocidade media, e
+    # ainda abre antes da curva e fecha no apice.
+    "racing_line_m": 0.15,
     "racing_apex_m": 0.10,
-    "racing_filter_s": 0.18,
-    "racing_lookahead_m": 2.5,
+    "racing_filter_s": 0.3,
+    "racing_lookahead_m": 2.0,
     "racing_inside": 1.0,
     # Tracado de corrida "apice" (24/11): chega por fora (racing_line_m), converge
     # para o apice (racing_apex_m para dentro) e compensa o arrasto da traseira
@@ -332,8 +348,10 @@ parameters = {
     # 0,15 s (o bipe nao parava e o botao parecia nao funcionar).
     "obstacle_resume_grace_s": 2.0,
     # Teto pela distancia de parada no alcance do ultrassom (4 m): ~2,8 m/s.
-    # False tira o teto (pista fechada, sem pessoas/paredes na frente).
-    "ultrasonic_speed_cap": True,
+    # Desligado desde 01/12 (pista fechada; a equipe segura o carro): a
+    # velocidade fica limitada so pelas curvas, pelo caminho visto e pela
+    # latencia da visao. A PARADA por obstaculo continua. --teto-ultrassom liga.
+    "ultrasonic_speed_cap": False,
     # Centralizacao: em reta (duas bordas) o carro aprende o centro do SERVO
     # (trim), igual para Stanley e pure pursuit; a odometria continua com o
     # esterco pretendido. Nos ensaios de 10/11 o carro andava 2-12 cm a direita.
@@ -897,7 +915,7 @@ def follower_config(config, mode, corridor):
 def with_safety_speed(config):
     """safe_speed_m_s do seguidor pelo ultrassom (ultrasonic_speed_cap)."""
     config = dict(config)
-    if config.get("ultrasonic_speed_cap", True):
+    if config.get("ultrasonic_speed_cap", False):
         config["safe_speed_m_s"] = ultrasonic_speed_cap(float(config.get("obstacle_confirm_s", 0.0) or 0.0))
         if config.get("velocity_reference", 0.0) > config["safe_speed_m_s"]:
             print(f"Velocidade: teto {config['velocity_reference']:.1f} m/s pedido; o ultrassom (4 m) so"
@@ -1040,8 +1058,7 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
             if stream is not None:
                 stream.close()
             raise
-        from tools.cone_kernels import KERNELS
-        print("Deteccao de cones: " + ("compilada (numba)" if KERNELS else
+        print("Deteccao de cones: " + ("compilada (numba)" if numba_kernels() else
                                        "numpy (numba nao instalado: pip install numba; ver README)"), flush=True)
         print(f"Visao: processo separado (pid {vision.process.pid})"
               + (f" | nucleos: controle {control_cores}, visao {getattr(vision, 'cpu_cores', None)}"
@@ -1087,6 +1104,9 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                 "vision_workers": len(getattr(vision, "workers", []) or []),
                 "speed_policy": follower.speed_policy,
                 "loss_policy": follower.loss_policy,
+                # Deteccao compilada? (01/12: os logs nao diziam se o numba estava no Pi)
+                "numba": bool(numba_kernels()),
+                "stanley_gain": float(config.get("stanley_gain", 0.0) or 0.0),
             }
             # Configuracao EFETIVA completa (o que for serializavel): para saber
             # depois exatamente com o que a volta rodou.
@@ -1169,6 +1189,7 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
         obstacle_detected = False
         echo_prints = [-math.inf]
         echo_since = None  # inicio do eco curto ainda nao confirmado (tempo da missao)
+        border_echo = None  # (tempo da missao, distancia) do ultimo eco aceito como cone da borda
         next_stop_beep = 0.0
         last_encoder_valid = None
         t_diagnostic = t_plot - 1.0
@@ -1228,6 +1249,8 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
             observation = vision_data["observation"]
             if signs is not None:
                 previous_sign_state = signs.state
+                # Placa num cone A FRENTE (comando anterior): ao seguir, sem carencia.
+                previous_sign_in_path = bool(sign is not None and sign.in_path)
                 try:
                     pose_now = (float(car.p[0]), float(car.p[1]), float(car.th))
                 except (TypeError, ValueError, IndexError):
@@ -1239,7 +1262,11 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                     print(sign.message, flush=True)
                 if previous_sign_state == "PARADO" and sign.state == "SAINDO":
                     echo_since = None
-                    grace = float(config.get("obstacle_resume_grace_s", 2.0) or 0.0)
+                    # Placa ao lado: carencia, para o ultrassom nao travar no cone da
+                    # borda da curva. Placa num cone A FRENTE: sem carencia (seguir
+                    # bateria nele; o ultrassom trava a parada). A versao de 01/12
+                    # dava carencia sempre e o carro atravessava o cone.
+                    grace = 0.0 if previous_sign_in_path else float(config.get("obstacle_resume_grace_s", 2.0) or 0.0)
                     resume_until = max(resume_until, float(car.t) + grace)
                     if grace > 0:
                         print(f"PARE ArUco liberado; ultrassom em carencia por {grace:.1f} s.", flush=True)
@@ -1299,6 +1326,11 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                             float(dist), observation,
                             float(config["steering_sign"]) * float(getattr(car, "st", 0.0)),
                             float(car.v), now)
+                        if echo_ignored:
+                            border_echo = (float(car.t), float(dist))
+                        elif reason.startswith("eco no meio") and remembered_border_echo(
+                                border_echo, float(dist), float(car.t), float(car.v)):
+                            echo_ignored, reason = True, "mesmo cone da borda de ha pouco (curva achatada)"
                 if echo_ignored:
                     echo_since = None
                     if now_print_ok(echo_prints, clock()):
@@ -1599,8 +1631,10 @@ def main():
                              " Tranco na partida: baixe; engasga: suba")
     parser.add_argument("--no-refine", action="store_true",
                         help="Cones: sem o refino da base dos cones longe na imagem cheia (comparacao)")
+    parser.add_argument("--teto-ultrassom", action="store_true",
+                        help="Liga o teto de ~2,8 m/s pela distancia de parada no alcance do ultrassom")
     parser.add_argument("--sem-teto-ultrassom", action="store_true",
-                        help="Sem o teto de ~2,8 m/s pela distancia de parada no alcance do ultrassom")
+                        help="Sem o teto do ultrassom (ja e o padrao; mantido por compatibilidade)")
     parser.add_argument("--largura-pista", type=float, metavar="M",
                         help="Palpite inicial da largura (m). Nao trava: o carro mede e acompanha a largura")
     parser.add_argument("--apice", type=float, metavar="M",
@@ -1718,6 +1752,8 @@ def main():
         settings["cone_refine_bases"] = False
     if args.sem_teto_ultrassom:
         settings["ultrasonic_speed_cap"] = False
+    elif args.teto_ultrassom:
+        settings["ultrasonic_speed_cap"] = True
     if args.largura_pista is not None:
         if not .5 <= args.largura_pista <= 3.:
             parser.error("--largura-pista deve estar entre 0.5 e 3 m")

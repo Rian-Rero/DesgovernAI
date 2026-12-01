@@ -684,6 +684,9 @@ MAX_EXACT_COMPENSATION = .5
 MAX_HEADING_JUMP = .3  # rad
 MAX_LATERAL_JUMP = .08  # m
 MAX_REJECTED_FRAMES = 3
+# Quadro novo que concorda com o caminho de antes da parada da placa (|de| m,
+# |dpsi| rad, |dkappa| 1/m): a visao volta a valer antes de sign_resume_trust_m.
+SIGN_AGREE = (.12, .2, .4)
 # O que limitou a vref em cada passo (car.csv: speed_limit_code = indice).
 SPEED_REASONS = ('referencia', 'curva', 'previa', 'caminho_conhecido', 'incerteza', 'teto_visao',
                  'fator_estado', 'perda', 'latencia', 'externo', 'seguranca', 'rampa', 'parado')
@@ -893,8 +896,8 @@ class RealStanleyFollower:
         self.racing_line = nonnegative('racing_line_m', 0.)
         self.racing_curvature = positive('racing_curvature', .5)
         self.racing_margin = nonnegative('racing_margin_m', .2)
-        self.racing_filter = nonnegative('racing_filter_s', .18)
-        self.racing_lookahead = positive('racing_lookahead_m', 2.5)
+        self.racing_filter = nonnegative('racing_filter_s', .3)
+        self.racing_lookahead = positive('racing_lookahead_m', 2.)
         self.racing_inside = nonnegative('racing_inside', 1.5)  # peso de "fechar" dentro da curva
         # So em pista estreita: inteiro ate racing_full_width_m de largura, zero a
         # partir de racing_zero_width_m (pista larga ja tem folga; abrir nela tirava
@@ -939,7 +942,15 @@ class RealStanleyFollower:
         # a roda antes de parar e usa esse comando ate a faixa voltar valida.
         self.sign_hold_steer = None
         self.sign_hold_active = False
-        self.sign_resume_started = None
+        # Placa de PARE em curva (ensaios de 01/12): parado, o estimador continua
+        # recebendo quadros de um angulo fixo e o rumo do caminho deriva (-0,6 a
+        # -2 rad); ao sair, o Stanley virava a roda para FORA da curva. Agora o
+        # caminho tracado ANTES da parada vale durante ela e ate o carro andar
+        # sign_resume_trust_m depois (levado pela odometria), ou ate um quadro
+        # novo concordar com ele.
+        self.sign_resume_trust = nonnegative('sign_resume_trust_m', 1.)
+        self.sign_trust_left = 0.
+        self.sign_trusting = False
         # Rampa assimetrica da vref: sobe no maximo speed_rise_m_s2 (m/s^2) e
         # desce na hora. 0 mantem o passa-baixas simetrico speed_filter_s.
         self.speed_rise = nonnegative('speed_rise_m_s2', 0.)
@@ -1191,24 +1202,6 @@ class RealStanleyFollower:
                 self.commands.pop()  # mesmo instante: vale o ultimo
             self.commands.append((float(now), float(steer)))
 
-    def _resume_sign_steer(self, steer, now, fresh):
-        """Transfere a roda retida para a visao sem uma inversao brusca."""
-        held = self.sign_hold_steer
-        if held is None:
-            return steer
-        if not fresh or not isinstance(now, (int, float, np.number)) or not math.isfinite(now):
-            self.controller.steer = held
-            return held
-        if self.sign_resume_started is None:
-            self.sign_resume_started = float(now)
-        progress = float(np.clip((float(now) - self.sign_resume_started) / .8, 0., 1.))
-        steer = held + progress*(steer - held)
-        self.controller.steer = steer
-        if progress >= 1.:
-            self.sign_hold_steer = None
-            self.sign_resume_started = None
-        return steer
-
     def _send_trim(self, car):
         """Trim no SERVO (Car.set_steer_trim), fora do esterco usado na odometria."""
         setter = getattr(car, 'set_steer_trim', None)
@@ -1413,7 +1406,7 @@ class RealStanleyFollower:
             if not self.sign_hold_active:
                 self.sign_hold_steer = float(self.controller.steer)
                 self.sign_hold_active = True
-                self.sign_resume_started = None
+            self.sign_trust_left = self.sign_resume_trust   # a confianca so comeca a gastar ao andar
         else:
             self.sign_hold_active = False
         if (isinstance(now, (int, float, np.number)) and math.isfinite(now)
@@ -1508,6 +1501,22 @@ class RealStanleyFollower:
             else:
                 compensated = min(age, MAX_LATENCY_COMPENSATION)
                 errors = self._predict_line(errors, car, compensated)
+        # Placa de PARE: segue o caminho tracado antes da parada (ver __init__).
+        self.sign_trusting = False
+        if (sign_hold or self.sign_trust_left > 0.) and self.committed is not None and finite_sample:
+            held = self._hold_committed(car, float(now))
+            agrees = (held is not None and line_seen and not sign_hold
+                      and abs(errors[0] - held[0][0]) <= SIGN_AGREE[0]
+                      and abs(errors[1] - held[0][1]) <= SIGN_AGREE[1]
+                      and abs(errors[2] - held[0][2]) <= SIGN_AGREE[2])
+            if agrees or held is None or (not sign_hold and held[1] <= self.known_margin):
+                self.sign_trust_left = 0.   # visao concorda (ou o caminho visto acabou): volta ao normal
+            else:
+                errors, self.known_now = held
+                self.line_memory = errors
+                line_seen, holding, self.sign_trusting = False, True, True
+                if not sign_hold:
+                    self.sign_trust_left -= abs(float(car.v))*float(car.dt)
         if line_seen and finite_sample:
             errors = self._remember_path(errors, observation, float(now), car)
         if line_seen:
@@ -1529,6 +1538,8 @@ class RealStanleyFollower:
             self.known_now = max(0., known - speed_now*compensated)
             self.committed = (errors, self.path_dkappa, float(now), self.known_now)
             self.hold_travel = 0.
+        elif self.sign_trusting:
+            pass  # caminho de antes da parada (acima)
         elif (self.line_memory is not None and finite_sample and self.loss_policy == 'distancia'
                 and isinstance(now, (int, float, np.number)) and math.isfinite(now)):
             # Perda: segue o caminho ja calculado enquanto ele cobrir o carro; a
@@ -1627,24 +1638,16 @@ class RealStanleyFollower:
             pursuit = (active and self.steering_law == 'pure_pursuit'
                        and math.isfinite(self.path_dkappa) and not search)
             self.pursuit_target = None
-            if sign_hold:
-                # O carro parado nao fornece uma nova geometria confiavel da
-                # curva. Nao deixe o Stanley inverter o lado durante a espera.
-                steer = self.sign_hold_steer if self.sign_hold_steer is not None else self.controller.steer
-                self.controller.steer = steer
-                car.set_steer(self.steering_sign * steer)
-                self._record_command(now, steer)
-                active = bool(getattr(car, 'encoder_valid', True))
-            elif pursuit:
+            # Placa de PARE: parado, os erros acima sao os do caminho tracado
+            # ANTES da parada (sign_trusting), fixos enquanto o carro nao anda;
+            # a roda fica apontada para a curva e a saida continua dela.
+            if pursuit:
                 lookahead = float(np.clip(max(self.pursuit_min + self.pursuit_time*abs(stanley_speed),
                                               getattr(observation, 'min_lookahead_m', 0.) or 0.),
                                           self.pursuit_min, self.pursuit_max))
                 raw, x, y = pure_pursuit_steer(errors, self.path_dkappa, lookahead,
                                                self.controller.wheelbase, self.max_curvature)
                 steer = self.controller.steer_to(raw, car.dt, gain, rate, steering_factor)
-                fresh_sign_path = (line_seen and not holding and not outlier and not soft
-                                   and bool(getattr(observation, 'valid', False)))
-                steer = self._resume_sign_steer(steer, now, fresh_sign_path)
                 self.pursuit_target = (lookahead, x, y)
                 car.set_steer(self.steering_sign * steer)
                 self._record_command(now, steer)
@@ -1655,13 +1658,12 @@ class RealStanleyFollower:
                         and math.isfinite(gyro) else math.nan)
                 steer = self.controller.update(lateral, heading, stanley_speed, car.dt, curvature, search,
                                                yaw_rate=gyro, steering_factor=steering_factor)
-                fresh_sign_path = (line_seen and not holding and not outlier and not soft
-                                   and bool(getattr(observation, 'valid', False)))
-                steer = self._resume_sign_steer(steer, now, fresh_sign_path)
                 car.set_steer(self.steering_sign * steer)
                 self._record_command(now, steer)
                 # O setter revalida a serial antes de enviar a direcao.
                 active = bool(getattr(car, 'encoder_valid', True))
+            if sign_hold and active:
+                self.sign_hold_steer = float(steer)   # ultima roda da parada (se a visao sumir)
         # Caminho conhecido esgotado com o carro andando (e sem outra falha): corta o
         # acelerador mas MANTEM o esterco ate parar. Zerar a direcao no meio da
         # curva (como antes) jogava o carro para fora (ensaio de 26/11).
@@ -1697,6 +1699,9 @@ class RealStanleyFollower:
                 steer = 0.
         if path_exhausted:
             self.status = 'Caminho ja visto esgotado sem cones: acelerador cortado, esterco mantido ate parar'
+        elif active and self.sign_trusting:
+            self.status = (f'Placa de PARE: seguindo a curva tracada antes da parada'
+                           f' ({self.known_now:.2f} m restantes)')
         elif active and holding and outlier:
             self.status = 'Quadro com salto impossivel descartado; seguindo ultima trajetoria'
         elif active and holding and self.loss_policy == 'distancia':
@@ -1780,6 +1785,7 @@ class RealStanleyFollower:
                 preview_curvature_m_inv=self.preview[1] if active and self.preview else invalid,
                 speed_limit_code=float(SPEED_REASONS.index(self.speed_reason)),
                 known_path_m=self.known_now if active else invalid, uncertain_path=int(soft and active),
+                sign_trust=int(self.sign_trusting),
                 vref=float(car.vref), u=float(car.u))
         self.last_state = dict(
             active=bool(active), hold=bool(holding and active), outlier=bool(outlier),

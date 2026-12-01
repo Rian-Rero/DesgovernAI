@@ -525,13 +525,14 @@ passava de ~1,5 m/s (logs de 19/11: máximo 1,56 m/s; saturado, 1,0–1,2 m/s).
 | teto pedido (GUI / `--speed`) | até 6,0 m/s | nas retas |
 | curva (`curve_lateral_accel` 0,45 m/s²) | √(0,45·R): R = 2 m → 0,95 m/s | prévia de 2,5 m |
 | atraso da visão (0,5 m ÷ idade) | 220 ms → ~2,3 m/s | `latency_speed_budget_m` |
-| parada no alcance do ultrassom | **~2,8 m/s** | `ultrasonic_speed_cap` |
+| parada no alcance do ultrassom | ~2,8 m/s, **desligado por padrão desde 01/12** | `ultrasonic_speed_cap` |
 
 O último é segurança: a 4 m/s, a distância de parada é 6,6 m (0,3 s de reação +
 0,15 s de confirmação + frenagem de 1,75 m/s²), mais que os 4 m que o ultrassom
 alcança. Acima de ~2,8 m/s, um obstáculo só seria visto quando já não desse para
-parar. `--sem-teto-ultrassom` (caixa "Teto pelo ultrassom" na GUI) tira o teto,
-só em pista fechada e sem ninguém na frente. Na pista virtual (10 q/s, 220 ms),
+parar. Desde 01/12 o teto vem **desligado** (pista fechada; a equipe segura o
+carro). `--teto-ultrassom` (caixa "Teto pelo ultrassom" na GUI) liga de novo. A
+parada por obstáculo continua valendo nos dois casos. Na pista virtual (10 q/s, 220 ms),
 com o teto em 2,8 m/s, a velocidade média foi de 0,56 para 0,88 m/s na pista
 de 1,3 m, sem toques novos. As curvas seguram o resto. Para ir além, a visão
 precisa ficar mais rápida (menos atraso).
@@ -1883,3 +1884,46 @@ pip install --user numba
 ```bash
 python3 tools/cone_kernels.py
 ```
+
+## 01/12 à noite: revisão depois das mudanças do Codex (zips 8 e 9)
+
+O que os logs mostraram (`python3 tools/relatorio_volta.py <voltas>`):
+
+- **Visão caiu de 20 para 11–15 q/s.** A 2ª passada do ArUco (imagem ampliada)
+  rodava em todo quadro sem placa, com parâmetros caros (15 ms/quadro no
+  notebook, contra 2 ms). Agora a ampliação roda em quadros alternados
+  (`ArucoDetector(zoom_every=2)`), com janelas 5/13 e interpolação cúbica:
+  70 de 120 marcadores pequenos detectados (o Codex detectava 69 e a passada
+  simples 55), a 6,7 ms por quadro.
+- **Todas as voltas usaram só 1 auxiliar da visão**, porque a caixa "Visão com 1
+  auxiliar" estava marcada na GUI. No zip 7 o ArUco também estava desligado
+  na GUI.
+- **Ganho do Stanley.** A GUI mandava 1,0–1,5. Com 1,0 o carro andou cerca de 9 cm
+  fora do meio nas retas. O padrão volta a 2,5 no `main.py` e na GUI.
+- **Racing line.** Com 0,22/0,10/0,18 s/2,5 m (Codex) o benchmark teve 3–8
+  pedaladas. Com **0,15/0,10/0,3 s/2,0 m** teve 1–3 pedaladas e todas as voltas
+  completas, com a maior velocidade média. Ainda abre antes da curva e fecha no
+  ápice.
+- **PARE em curva.** Com o carro parado, o rumo estimado derivava (−0,6 a −2 rad).
+  O Codex congelava a roda, mas ao sair o Stanley virava para fora mesmo assim.
+  Agora o caminho traçado ANTES da parada vale durante a parada e até
+  `sign_resume_trust_m` (1 m) depois dela, levado pela odometria. Ele também
+  deixa de valer antes, se um quadro novo concordar com ele (`SIGN_AGREE`). A
+  coluna `sign_trust` do car.csv marca esse trecho.
+- **Placa num cone à frente:** ao sair, o ultrassom não tem carência (o Codex
+  tinha voltado a dar 2 s).
+- **Ultrassom parando na saída de curva** (volta 191739). O estimador "achatou" a
+  curva (curvatura de 1,0 para 0,26 1/m em 0,2 s) e o mesmo eco do cone de fora,
+  ignorado até ali, virou obstáculo. Agora esse eco continua ignorado por até
+  0,4 s (`remembered_border_echo`), desde que não se aproxime mais depressa que
+  o carro e não esteja a menos de 0,3 m.
+- **A parada usa a velocidade do encoder filtrada** (`car.v`), não a vref:
+  `stopping_distance(car.v, confirm_s)`.
+- **Numba.** Nos quadros gravados (notebook), a detecção cai de 6,0 para 4,1 ms
+  por quadro. No Pi, a detecção foi de 60–66 ms para 49–58 ms. A perda de quadros
+  veio do ArUco, não do numba. O resumo da volta agora grava `options.numba` e
+  `options.stanley_gain`, e o relatório mostra os dois.
+
+- **Teto do ultrassom desligado por padrão.** A velocidade fica limitada só
+  pelas curvas, pelo caminho visto e pela latência. A parada por obstáculo
+  continua. `--teto-ultrassom` ou a caixa da GUI ligam o teto de novo.

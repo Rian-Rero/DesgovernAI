@@ -34,12 +34,16 @@ class MissionOptionsTests(unittest.TestCase):
 
     def test_map_and_speed_cap_options_reach_main(self):
         self.assertIn("6.0", gui.SPEED_PRESETS)
-        command = gui.build_main_command({"cone_map": False, "speed_cap": False, "speed": "6.0"})
+        command = gui.build_main_command({"cone_map": False, "speed": "6.0"})
         self.assertIn("--sem-mapa", command)
-        self.assertIn("--sem-teto-ultrassom", command)
+        self.assertNotIn("teto-ultrassom", command)   # sem teto do ultrassom por padrao (01/12)
         settings = parsed(command)
         self.assertIs(settings["cone_map"], False)
-        self.assertIs(settings["ultrasonic_speed_cap"], False)
+        self.assertNotIn("ultrasonic_speed_cap", settings)
+        capped = gui.build_main_command({"speed_cap": True})
+        self.assertIn("--teto-ultrassom", capped)
+        self.assertIs(parsed(capped)["ultrasonic_speed_cap"], True)
+        self.assertIn("teto-ultrassom", gui.command_label(capped))
         self.assertEqual(settings["velocity_reference"], 6.0)
         self.assertIn("sem-mapa", gui.command_label(command))
         # Sem o estimador o mapa nao existe: nem pede --sem-mapa.

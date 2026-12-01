@@ -45,7 +45,7 @@ class Drive:
         self.t, self.pose = 10., np.zeros(3)
         self.next_frame = 10.
 
-    def step(self, seen=True, errors=OFFSET, **fields):
+    def step(self, seen=True, errors=OFFSET, sign_hold=False, **fields):
         self.t += .02
         self.car.t = self.t
         self.pose = self.pose + [self.car.v*.02, 0., 0.]
@@ -57,7 +57,7 @@ class Drive:
                                                    **fields)
             else:
                 self.observation = ConeObservation(self.t, reason='sem cones', **fields)
-        return self.follow.apply(self.car, self.observation, self.t)
+        return self.follow.apply(self.car, self.observation, self.t, sign_hold=sign_hold)
 
     @property
     def steer(self):
@@ -141,6 +141,56 @@ class LossByDistanceTests(unittest.TestCase):
         code = drive.car.log.call_args.kwargs['speed_limit_code']
         self.assertEqual(SPEED_REASONS[int(code)], 'curva')
         self.assertAlmostEqual(drive.car.log.call_args.kwargs['known_path_m'], drive.follow.known_now)
+
+
+class SignStopInCurveTests(unittest.TestCase):
+    """ArUco PARE numa curva fechada (ensaios de 01/12, zips 7-9): parado, o rumo
+    estimado derivava para fora (-0,6 a -2 rad) e a roda virava para FORA da
+    curva durante os 5 s; ao sair, ia a 0 / para fora antes de corrigir."""
+    DRIFTED = (-.1, -.9, -1.)   # o que o estimador passa a dizer com o carro parado
+
+    def test_wheel_keeps_pointing_into_the_curve_during_and_after_the_stop(self):
+        drive = Drive(follower())
+        for _ in range(30):
+            drive.step(errors=(0., 0., KAPPA))
+        before = drive.steer
+        self.assertGreater(before, .1)          # curva a esquerda
+        drive.car.v = 0.
+        for _ in range(250):                    # 5 s parado na placa, visao derivando
+            self.assertTrue(drive.step(errors=self.DRIFTED, sign_hold=True))
+            self.assertGreater(drive.steer, .5*before)
+        self.assertIn('antes da parada', drive.follow.status)
+        drive.car.v = .5                        # saida: a visao ainda deriva por alguns quadros
+        for _ in range(20):
+            drive.step(errors=self.DRIFTED)
+            self.assertGreater(drive.steer, .5*before)
+        self.assertTrue(drive.follow.last_state['active'])
+
+    def test_vision_takes_over_when_it_agrees_with_the_path(self):
+        drive = Drive(follower())
+        for _ in range(30):
+            drive.step(errors=(0., 0., KAPPA))
+        drive.car.v = 0.
+        for _ in range(20):
+            drive.step(errors=self.DRIFTED, sign_hold=True)
+        drive.car.v = .5
+        for _ in range(6):
+            drive.step(errors=(0., 0., KAPPA))
+        self.assertEqual(drive.follow.sign_trust_left, 0.)
+        self.assertNotIn('antes da parada', drive.follow.status)
+
+    def test_trust_ends_after_the_resume_distance(self):
+        drive = Drive(follower(sign_resume_trust_m=.3), known=5.)
+        for _ in range(30):
+            drive.step(errors=(0., 0., 0.))
+        drive.car.v = 0.
+        for _ in range(10):
+            drive.step(errors=(.3, 0., 0.), sign_hold=True)   # salto que nao concorda
+        drive.car.v = .5
+        for _ in range(60):                     # 0,6 m andados > 0,3 m de confianca
+            drive.step(errors=(.3, 0., 0.))
+        self.assertFalse(drive.follow.sign_trusting)
+        self.assertAlmostEqual(drive.follow.line_memory[0], .3, delta=.05)
 
 
 class MaxSpeedPolicyTests(unittest.TestCase):

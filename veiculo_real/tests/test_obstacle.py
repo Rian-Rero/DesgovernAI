@@ -10,7 +10,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fva_car.corridor import CorridorEstimate  # noqa: E402
-from fva_car.obstacle import border_echo, curve_echo, real_cone_echo, resume_border_echo  # noqa: E402
+from fva_car.obstacle import (border_echo, curve_echo, real_cone_echo, remembered_border_echo,  # noqa: E402
+                              resume_border_echo)
 import test_mission  # noqa: E402  (modulo, nao a classe: senao o unittest roda os testes dela de novo)
 mission = test_mission.mission
 
@@ -69,6 +70,21 @@ class CurveEchoTests(unittest.TestCase):
         for name, (obs, steer, now) in cases.items():
             with self.subTest(name):
                 self.assertFalse(curve_echo(distance, obs, steer, .8, now)[0])
+
+
+class RememberedBorderEchoTests(unittest.TestCase):
+    """Ensaio 191739 (01/12): eco do cone de fora aceito ate 7,72 s (0,74 m) e,
+    com a curva achatada pelo estimador, travado como obstaculo em 7,81 s (0,63 m)."""
+    def test_same_echo_stays_ignored_for_a_moment(self):
+        self.assertTrue(remembered_border_echo((7.72, .74), .63, 7.81, .85))
+
+    def test_memory_expires(self):
+        self.assertFalse(remembered_border_echo((7.72, .74), .63, 8.2, .85))
+        self.assertFalse(remembered_border_echo(None, .63, 7.81, .85))
+
+    def test_echo_closing_faster_than_the_car_or_too_close_still_stops(self):
+        self.assertFalse(remembered_border_echo((7.72, .74), .45, 7.81, .85))   # 2,1 m/s > v
+        self.assertFalse(remembered_border_echo((7.72, .40), .28, 7.81, .85))   # perto demais
 
 
 class StraightBorderEchoTests(unittest.TestCase):

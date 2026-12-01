@@ -187,9 +187,13 @@ class SpeedLimitTests(unittest.TestCase):
         self.assertAlmostEqual(main.stopping_distance(cap, .15), 3.7, places=3)
         self.assertTrue(2.5 < cap < 3.)
         self.assertGreater(main.stopping_distance(4., .15), 4.)  # a 4 m/s nao para no alcance
-        config = main.with_safety_speed({"velocity_reference": 6., "obstacle_confirm_s": .15})
+        config = main.with_safety_speed({"velocity_reference": 6., "obstacle_confirm_s": .15,
+                                         "ultrasonic_speed_cap": True})
         self.assertAlmostEqual(config["safe_speed_m_s"], cap)
         self.assertNotIn("safe_speed_m_s", main.with_safety_speed({"ultrasonic_speed_cap": False}))
+        # Padrao desde 01/12: sem teto (pista fechada, a equipe segura o carro).
+        self.assertFalse(main.parameters["ultrasonic_speed_cap"])
+        self.assertNotIn("safe_speed_m_s", main.with_safety_speed(dict(main.parameters, velocity_reference=6.)))
 
     def test_follower_respects_the_cap(self):
         from fva_car.lateral import RealStanleyFollower

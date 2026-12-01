@@ -59,10 +59,15 @@ class Marker:
 
 class ArucoDetector:
     """Marcadores ArUco de um quadro BGR (OpenCV novo ou antigo)."""
-    def __init__(self, dictionary=None):
+    def __init__(self, dictionary=None, zoom_every=2):
+        """zoom_every: a passada ampliada (placa pequena/borrada) roda em 1 de cada
+        zoom_every buscas sem a placa: em todas, custava 13 ms a mais por quadro no
+        notebook (muito mais no Pi) e a visao caiu de ~20 para ~11 q/s (01/12)."""
         dictionary = cv2.aruco.DICT_5X5_100 if dictionary is None else dictionary
         self._detect = self._detector(dictionary)
         self._detect_small = self._detector(dictionary, small=True)
+        self.zoom_every = max(1, int(zoom_every))
+        self.scans = 0
 
     @staticmethod
     def _detector(dictionary, small=False):
@@ -72,10 +77,13 @@ class ArucoDetector:
         if small:
             # Marcador em movimento: a busca de tamanho original pode perder
             # o quadrado de 8-15 px. Na segunda passada ampliada, aceita contornos
-            # menores e testa janelas maiores contra o borrado e o baixo contraste.
+            # menores. Duas janelas de limiar (5 e 13) em vez de seis (3-23 de 4
+            # em 4): placas sinteticas de 9-20 px com e sem borrado, 70/120
+            # detectadas contra 69/120, a ~1/3 do custo (6,7 contra 17,5 ms, notebook).
             parameters.minMarkerPerimeterRate = .010
-            parameters.adaptiveThreshWinSizeMax = 23
-            parameters.adaptiveThreshWinSizeStep = 4
+            parameters.adaptiveThreshWinSizeMin = 5
+            parameters.adaptiveThreshWinSizeMax = 13
+            parameters.adaptiveThreshWinSizeStep = 8
             parameters.polygonalApproxAccuracyRate = .08
             parameters.perspectiveRemovePixelPerCell = 8
         if hasattr(cv2.aruco, "ArucoDetector"):
@@ -87,7 +95,8 @@ class ArucoDetector:
         gray = frame if frame.ndim == 2 else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         corners, ids, _ = self._detect(gray)
         markers = self._markers(corners, ids)
-        if not any(marker.marker_id == 1 for marker in markers):
+        self.scans += 1
+        if not any(marker.marker_id == 1 for marker in markers) and (self.scans - 1) % self.zoom_every == 0:
             # O PARE aparece perto dos cones, mas pode estar mais alto quando
             # a pista sobe ou a camera esta inclinada. Amplia a metade inferior.
             top = int(gray.shape[0] * .48)
