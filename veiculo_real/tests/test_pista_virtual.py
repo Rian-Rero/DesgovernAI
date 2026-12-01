@@ -89,7 +89,11 @@ class DecoyTests(unittest.TestCase):
                 # Perda por quadros (a antiga): o teste mede a FAIXA, e o cenario e
                 # caotico. Com 16 sementes as duas politicas de perda empatam
                 # (13/16 voltas, ~9,7 cm; 01/12); com 8, a ordem das sementes decide.
+                # Velocidades de antes de 01/12 (zip 11): o teste mede a faixa, e
+                # curvas mais rapidas mudam o cenario caotico.
                 config = pv.base_config({'velocity_reference': 1.0, 'racing_line_m': 0., 'racing_mode': 'antigo',
+                                         'curve_lateral_accel': .45, 'speed_rise_m_s2': 1.,
+                                         'coast_deceleration': .5, 'speed_preview_max_m': 0.,
                                          'path_memory_s': 0., 'loss_policy': 'quadros',
                                          'cone_estimator': {'band_m': band, 'band_growth': .1}})
                 runs.append(pv.run(track, config, seed=seed, decoys=15))

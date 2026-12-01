@@ -75,7 +75,7 @@ MISSION_DEFAULTS = {
     "vision_width": "320",
     "steering_filter": "3",
     "min_radius": "1.2",  # --min-radius (so cones; 1.2 e o padrao do main.py)
-    "curve_lateral_accel": "0.45",  # --curve-lateral-accel
+    "curve_lateral_accel": "0.6",  # --curve-lateral-accel
     "curve_echo": True,  # False: --strict-ultrasonic (para em qualquer eco)
     "trim_learning": True,  # False: --no-trim-learning (trim da direcao fixo)
     "line_highcam": True,  # linha amarela com a camera alta; False: --line-classic
@@ -88,7 +88,7 @@ MISSION_DEFAULTS = {
     "aruco": True,  # False: --sem-aruco (placas ArUco: ID 1 = PARE)
     "path_memory": True,  # False: --memoria-tracado 0 (sem a memoria contra o esterco "pedalando")
     "max_speed": False,  # True: --politica-velocidade distancia (sem os tetos de cautela da visao)
-    "one_worker": False,  # True: --auxiliares 1 (visao com 1 auxiliar; controle com 2 nucleos)
+    "two_workers": False,  # True: --auxiliares 2 (2 auxiliares da visao; controle so no nucleo 0)
     "fast_camera": False,  # True: --camera-mjpg (quadro comprimido na USB; a webcam do carro so tem 30 q/s)
     "stanley_gain": "2.5",  # --stanley-gain (ganho k do Stanley; 2.5 e o padrao do main.py)
     "racing_line": "0.15",  # --abrir-curva (m para fora antes da curva; 0.15 e o padrao do main.py)
@@ -120,7 +120,7 @@ CONE_ONLY_OPTIONS = (
     "aruco",
     "path_memory",
     "max_speed",
-    "one_worker",
+    "two_workers",
 )
 LINE_ONLY_OPTIONS = ("line_highcam",)
 
@@ -189,8 +189,8 @@ def build_main_command(options: dict) -> str:
             parts.append("--memoria-tracado 0")
         if o["estimator"] and o.get("max_speed"):
             parts.append("--politica-velocidade distancia")
-        if o.get("one_worker"):
-            parts.append("--auxiliares 1")
+        if o.get("two_workers"):
+            parts.append("--auxiliares 2")
     if o["speed_cap"]:
         parts.append("--teto-ultrassom")
     if o.get("fast_camera"):
@@ -493,8 +493,8 @@ def command_label(command: str) -> str:
             parts.append("sem-memoria")
         if options.get("--politica-velocidade") == "distancia":
             parts.append("velocidade-max")
-        if options.get("--auxiliares") == "1":
-            parts.append("1aux")
+        if options.get("--auxiliares") == "2":
+            parts.append("2aux")
         if "--old-start" in options:
             parts.append("partida-antiga")
         elif options.get("--throttle-offset"):
@@ -1862,7 +1862,7 @@ class RsyncGUI(tk.Tk):
             ("aruco", "Placas ArUco (ID 1 = PARE)"),
             ("path_memory", "Memória do traçado (sem pedalar)"),
             ("max_speed", "Velocidade máxima (sem tetos de cautela)"),
-            ("one_worker", "Visão com 1 auxiliar (controle com 2 núcleos)"),
+            ("two_workers", "Visão com 2 auxiliares (controle em 1 núcleo)"),
             ("fast_camera", "Câmera em MJPG (teste de atraso)"),
         )
         for index, (key, label) in enumerate(items):

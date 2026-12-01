@@ -241,9 +241,9 @@ class MissionOptionsTests(unittest.TestCase):
                                         text=True, check=True).stdout)
         self.assertEqual(set(env), {"py", "machine", "glibc", "numpy", "numba"})
 
-    def test_one_worker_option_reaches_main(self):
+    def test_two_workers_option_reaches_main(self):
         self.assertNotIn("--auxiliares", gui.build_main_command({}))
-        self.assertEqual(parsed(gui.build_main_command({"one_worker": True}))["vision_workers"], 1)
+        self.assertEqual(parsed(gui.build_main_command({"two_workers": True}))["vision_workers"], 2)
 
     def test_max_speed_option_reaches_main(self):
         self.assertNotIn("--politica-velocidade", gui.build_main_command({}))

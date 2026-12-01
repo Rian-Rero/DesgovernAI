@@ -101,11 +101,13 @@ class MonitorTests(unittest.TestCase):
 
 class CoreTests(unittest.TestCase):
     def test_layout_needs_four_cores_and_can_be_turned_off(self):
-        # Padrao (2 auxiliares): controle so no 0, o 2o auxiliar no 1 (zip 10 de
-        # 01/12: o padrao fixava 0-1 e os dois auxiliares dividiam 2-3 com a visao).
-        self.assertEqual(health.core_layout(main.parameters, count=4), ([0], [2, 3]))
-        self.assertEqual(health.worker_core_layout(main.parameters, count=4), [[2, 3], [1]])
-        self.assertEqual(health.core_layout(dict(main.parameters, vision_workers=1), count=4), ([0, 1], [2, 3]))
+        # Padrao (1 auxiliar): controle em 0-1. Com 2: controle so no 0, o 2o
+        # auxiliar no 1 (zip 10 de 01/12: o padrao fixava 0-1 e os dois
+        # auxiliares dividiam 2-3 com a visao).
+        self.assertEqual(health.core_layout(main.parameters, count=4), ([0, 1], [2, 3]))
+        two = dict(main.parameters, vision_workers=2)
+        self.assertEqual(health.core_layout(two, count=4), ([0], [2, 3]))
+        self.assertEqual(health.worker_core_layout(two, count=4), [[2, 3], [1]])
         self.assertEqual(health.core_layout({'cpu_cores': True}, count=4), ([0, 1], [2, 3]))
         self.assertEqual(health.core_layout({'cpu_cores': False}, count=4), (None, None))
         self.assertEqual(health.core_layout({}, count=2), (None, None))

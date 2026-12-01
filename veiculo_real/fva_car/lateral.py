@@ -848,6 +848,11 @@ class RealStanleyFollower:
         # Previa de curva (s m a frente, com o caminho do estimador): o carro nao
         # freia, entao reduz a vref antes da curva. 0 desliga.
         self.preview_distance = nonnegative('speed_preview_m', 0.)
+        # A previa vai ate o fim do caminho VISTO (cone mais longe aceito), entre
+        # speed_preview_m e speed_preview_max_m: a curva "desconhecida" mais
+        # fechada da pista so pode comecar depois dele. Zip 11 (01/12): o carro
+        # via 3-3,8 m na reta e a previa fixa de 2,5 m segurava a vref em 1,66.
+        self.preview_max = nonnegative('speed_preview_max_m', 0.)
         self.coast_deceleration = positive('coast_deceleration', .5)
         self.preview_reaction = nonnegative('speed_preview_reaction_s', .3)
         # Curva mais fechada que pode aparecer logo depois do trecho visto (1/m);
@@ -1051,6 +1056,12 @@ class RealStanleyFollower:
         """Centro da direcao em uso (rad, geometrico): fixo + aprendido."""
         return self.trim_base + self.centering
 
+    def _preview_distance(self):
+        """Distancia da previa: o caminho visto, entre speed_preview_m e speed_preview_max_m."""
+        if self.preview_max <= self.preview_distance or not math.isfinite(self.known_now):
+            return self.preview_distance
+        return float(np.clip(self.known_now, self.preview_distance, self.preview_max))
+
     def _known_speed(self, remaining):
         """Maior velocidade que ainda para (rolando) dentro do caminho ja visto:
         v*reacao + v^2/(2a) <= restante - margem."""
@@ -1090,7 +1101,7 @@ class RealStanleyFollower:
         if self.preview_distance > 0 and math.isfinite(self.path_dkappa):
             # Curva vista a frente: reduz agora, enquanto ainda da para rolar ate ela.
             self.preview = preview_speed(
-                errors, self.path_dkappa, self.reference, self.preview_distance,
+                errors, self.path_dkappa, self.reference, self._preview_distance(),
                 lateral_accel=self.lateral_accel, deceleration=self.coast_deceleration,
                 reaction=self.preview_reaction, speed=car.v, min_speed=self.min_speed,
                 max_curvature=self.max_curvature, sight_curvature=self.sight_curvature)

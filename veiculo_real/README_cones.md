@@ -1983,3 +1983,31 @@ fechada à esquerda, com uma pessoa andando dentro da pista e tapando cones.
   não conta mais como perda.
 - **Na GUI:** o ganho do Stanley continuou em 1,5 (o padrão é 2,5). A webcam só
   tem 30 q/s: a caixa de câmera agora pede só MJPG.
+
+## 01/12, 20h22–20h27 (zip 11): mais velocidade nas retas
+
+Configuração: "Velocidade máxima", 2 auxiliares, ganho 2,5, aceleração
+lateral 0,6. O carro fez as curvas com folga. A vref parava em ~1,65 m/s nas
+retas, presa pela prévia (31–41%), pelo caminho conhecido (20–32%), pela rampa
+e pela curva.
+
+- **O carro não desacelerava.** Com a vref bem abaixo da velocidade, a
+  mediana foi de 0,04 m/s². Mesmo sem o piso, o feedforward da vref dava u
+  ~0,27. E a soltura do piso, decidida na velocidade crua (pulos de 0,2–0,3
+  m/s entre leituras), fazia o acelerador bater 0 ↔ 0,4: era o engasgo. Agora
+  (`fva_car/car.py`, `COAST_*`) o carro **rola**: o acelerador vai a zero e o
+  integrador congela quando ele está mais de 0,15–0,30 m/s acima da vref,
+  acima de 0,7–0,9 m/s, pela velocidade filtrada a 0,2 s. Solto, o carro perde
+  0,75–0,85 m/s².
+- **Prévia** (`fva_car/lateral.py`): vai até o fim do caminho visto (de 2,5 até
+  `speed_preview_max_m` = 3,5 m). Usa `coast_deceleration` 0,7, o valor medido.
+  O teto da reta sobe de ~1,66 para ~1,9–2,1 m/s.
+- **Rampa** da vref: 1,0 → 1,2 m/s². Com 1,4, uma volta com perda em rajada não
+  completou no benchmark.
+- **Aceleração lateral padrão:** 0,45 → 0,6 (a que vocês já usam).
+- **Benchmark** com a desaceleração do carro (`--coast 0.75`): todas as voltas,
+  sem toques, velocidade média +1–3% e tempos de volta 1–5% menores. As pistas
+  virtuais são quase só curva; nas retas longas o ganho é maior.
+- **Visão volta a 1 auxiliar por padrão.** No Pi, 2 auxiliares foram de 14–20
+  para 15–19 q/s, a idade da imagem não caiu e o laço de controle piorou (p99
+  37–46 → 52–57 ms). A GUI tem a caixa "Visão com 2 auxiliares" para testar.

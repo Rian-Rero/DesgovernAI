@@ -229,7 +229,8 @@ parameters = {
     "steering_sign": 1.0,  # convencao do Car real: positivo para esquerda
     "steering_filter_size": 3,  # Stanley ja limita a taxa; reduz atraso extra do servo
     "curve_min_speed": 0.15,
-    "curve_lateral_accel": 0.45,
+    # 01/12 (zips 10 e 11): a 0,55-0,6 o carro fez todas as curvas com folga.
+    "curve_lateral_accel": 0.6,
     "vision_timeout": 1.0,  # segundos desde o inicio da captura
     # Perdendo a faixa, segue a ultima trajetoria vista (odometria) por ate
     # este numero de quadros seguidos sem deteccao (~16-20 quadros/s) antes de
@@ -282,9 +283,14 @@ parameters = {
     # no maximo speed_rise_m_s2 e desce na hora (substitui speed_filter_s nos
     # cones). Pista virtual a 1,5 m/s: aceleracao lateral max 0,7 -> 0,4 m/s^2,
     # volta 3-7% mais lenta. 0 desliga cada um.
+    # 01/12 (zip 11): previa ate o fim do caminho visto (ate 3,5 m); vref sobe a
+    # 1,2 m/s^2 (a rampa segurou 14-22% do tempo; 1,4 perdeu uma volta com
+    # perda em rajada no benchmark); rolando o carro perde
+    # 0,75-0,85 m/s^2 agora que o acelerador vai a zero (fva_car/car.py, COAST_*).
     "speed_preview_m": 2.5,
-    "speed_rise_m_s2": 1.0,
-    "coast_deceleration": 0.5,
+    "speed_preview_max_m": 3.5,
+    "speed_rise_m_s2": 1.2,
+    "coast_deceleration": 0.7,
     # Limite de visibilidade: a camera ve ~2,5 m e o carro so rola para reduzir;
     # depois do trecho visto supoe uma curva de raio min_curve_radius_m (a mais
     # fechada da pista). Assim velocity_reference vira a velocidade MAXIMA NAS
@@ -388,7 +394,10 @@ parameters = {
     # Processos reais no notebook, nucleos como no Pi: 43 -> 59 q/s, mesmo atraso
     # da imagem. No Pi (ensaios de 26/11: 14-19 q/s) estima-se ~20+ q/s. Confira o
     # periodo do laco de controle no tools/relatorio_volta.py; --auxiliares 1 volta.
-    "vision_workers": 2,
+    # Volta a 1 (zips 10 e 11, no Pi): com 2 a visao foi de 14-20 para 15-19 q/s,
+    # a idade da imagem nao caiu (150-240 ms) e o laco de controle, so no
+    # nucleo 0, piorou (p99 37-46 -> 52-57 ms; 2 -> 5-8% acima de 40 ms).
+    "vision_workers": 1,
     # Largura do processamento dos cones (0 = 640 original). 320: deteccao ~2,5x mais
     # rapida (no Pi ~95 -> ~35 ms; ensaios de 10/11 rodaram a 6-9 quadros/s com
     # 260-290 ms de atraso). Nos 617 quadros reais de 10/11, em relacao a 640:
@@ -1668,8 +1677,9 @@ def main():
                         help="Cones, perda de cones: 'distancia' segue o caminho ja visto enquanto ele cobrir"
                              " o carro (padrao); 'quadros' e o hold antigo por quadros perdidos")
     parser.add_argument("--auxiliares", type=int, choices=(1, 2, 3), metavar="N",
-                        help="Processos auxiliares da deteccao de cones (padrao 2: o controle fica so no"
-                             " nucleo 0 e o 2o auxiliar usa o 1). 1: controle com 2 nucleos, menos quadros/s")
+                        help="Processos auxiliares da deteccao de cones (padrao 1: controle com os nucleos"
+                             " 0-1). 2: o controle fica so no 0 e o 2o auxiliar usa o 1 (no Pi quase nao"
+                             " ganhou quadros e atrasou o controle, 01/12)")
     parser.add_argument("--camera-mjpg", action="store_true",
                         help="Webcam em MJPG (comprimido): o quadro atravessa a USB mais depressa que no"
                              " YUYV (padrao de muitas webcams) e libera mais quadros/s em 640x480")

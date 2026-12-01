@@ -112,11 +112,17 @@ class CarControllerTests(unittest.TestCase):
         self.assertAlmostEqual(car.u, .6*feedforward, places=6)
         # Reta antes da curva (zip 10 de 01/12): rapido e bem acima da vref, o
         # piso solta para o carro conseguir reduzir (perdia so 0,1-0,25 m/s^2).
-        car.v = 1.2
-        car.set_vel(.35)
+        for _ in range(25):   # 0,5 s: a velocidade da decisao e filtrada (pulos da leitura)
+            car.v = 1.2
+            car.set_vel(.35)
         self.assertEqual(car.u, 0.)
-        car.v = .45  # chegou perto da referencia: o piso volta
+        integral = car.vel_error_integral
+        car.v = 1.3   # pulo da leitura: rolando, o integrador fica congelado
         car.set_vel(.35)
+        self.assertEqual(car.vel_error_integral, integral)
+        for _ in range(50):
+            car.v = .45  # chegou perto da referencia: o piso volta
+            car.set_vel(.35)
         self.assertGreaterEqual(car.u, .6*car.throttle_map.feedforward(.35) - 1e-9)
         car.v = 0.   # parado: sem piso (nao empurra um carro que deve ficar)
         car.set_vel(.3)

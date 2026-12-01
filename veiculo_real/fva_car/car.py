@@ -55,13 +55,18 @@ KI_VEL = 0.6
 # Enquanto anda com referencia, o acelerador nao cai abaixo desta fracao do
 # feedforward: o carro rola em vez de parar e grudar. 0 desliga.
 THROTTLE_FLOOR = 0.6
-# O piso some quando o carro esta bem ACIMA da referencia e rapido (reta antes
-# da curva): zip 10 de 01/12, com o piso o carro so perdia 0,1-0,25 m/s^2 com a
-# vref la embaixo (a previa supoe 0,5) e chegava rapido demais na curva. Some
-# entre FLOOR_RELEASE_EXCESS e o dobro acima da vref, e so acima de
-# FLOOR_RELEASE_SPEED (devagar, em curva, solto o carro para e engasga: 26/11).
-FLOOR_RELEASE_EXCESS = 0.25   # m/s acima da vref
-FLOOR_RELEASE_SPEED = (0.7, 0.9)  # m/s: abaixo do 1o nao solta; acima do 2o, solta inteiro
+# Rolar para reduzir: bem ACIMA da referencia e rapido (reta antes da curva), o
+# acelerador vai a zero e o integrador congela. Zip 10 de 01/12: com o piso o
+# carro so perdia 0,1-0,25 m/s^2 com a vref la embaixo (a previa supoe 0,5).
+# Zip 11: soltar so o piso nao bastou (o feedforward da vref ainda dava u ~0,27:
+# 0,04 m/s^2) e, decidido na velocidade crua (pulos de 0,2-0,3 m/s entre
+# leituras), o acelerador batia 0 <-> 0,4 (engasgo). Agora: decide na velocidade
+# filtrada mais lenta (COAST_FILTER_S), rola entre COAST_EXCESS e o dobro acima
+# da vref, e so acima de COAST_SPEED (devagar, em curva, solto o carro para e
+# engasga: 26/11). Solto, o carro perde 0,75-0,85 m/s^2 (zip 11).
+COAST_EXCESS = 0.15           # m/s acima da vref
+COAST_SPEED = (0.7, 0.9)      # m/s: abaixo do 1o nao rola; acima do 2o, rola inteiro
+COAST_FILTER_S = 0.2          # s: constante de tempo da velocidade da decisao
 MOVING_SPEED = 0.05     # m/s: abaixo disto o carro esta parado (atrito estatico)
 # Feedforward = throttle de regime: THROTTLE_FF_OFFSET + THROTTLE_FF_GAIN*vref.
 # Nos 11 ensaios de 10/11 (trechos em regime) o throttle foi ~0,42 a 0,3 m/s,
@@ -539,6 +544,7 @@ class Car:
         kp = getattr(self, "kp_vel", KP_VEL)
         ki = getattr(self, "ki_vel", KI_VEL)
         moving = v_abs > MOVING_SPEED
+        coast = self._coast_fraction(v_abs, vref_abs)
         if moving and getattr(self, "was_stopped", False) and self.vel_error_integral > 0.0:
             # Acabou de vencer o atrito estatico: o que o integrador juntou parado
             # (para desgrudar) faria o carro disparar e o P zerar o acelerador.
@@ -548,7 +554,7 @@ class Car:
         u_sat = np.clip(u, 0.0, self._u_max())
 
         # anti-windup: integra apenas fora da saturacao ou para sair dela
-        if (u == u_sat) or (u > u_sat and error < 0.0) or (u < u_sat and error > 0.0):
+        if coast <= 0.0 and ((u == u_sat) or (u > u_sat and error < 0.0) or (u < u_sat and error > 0.0)):
             dt_control = min(self.dt, 2.0 * self.sample_rate)
             self.vel_error_integral += error * dt_control
             u = feedforward + kp * error + ki * self.vel_error_integral
@@ -556,11 +562,10 @@ class Car:
         floor = getattr(self, "throttle_floor", 0.0)
         if floor > 0.0 and vref_abs > 0.15 and moving:
             # Rola em vez de parar: solto, em curva, o carro para em ~0,15 s.
-            # Muito acima da referencia e rapido, solta para conseguir reduzir.
-            low, high = FLOOR_RELEASE_SPEED
-            release = (np.clip((v_abs - vref_abs - FLOOR_RELEASE_EXCESS) / FLOOR_RELEASE_EXCESS, 0.0, 1.0)
-                       * np.clip((v_abs - low) / (high - low), 0.0, 1.0))
-            u = max(u, floor * feedforward * (1.0 - float(release)))
+            u = max(u, floor * feedforward)
+        if vref_abs > 0.15:
+            # Muito acima da referencia e rapido: rola para conseguir reduzir.
+            u *= 1.0 - coast
 
         self.set_u(u)
         # Em regime (na referencia, sem saturar, sem acelerar): o throttle aplicado
@@ -568,6 +573,24 @@ class Car:
         if (throttle_map is not None and self.sel_tracao != 0 and vref_abs > 0.15 and abs(error) < 0.04
                 and 0.0 < self.u < self._u_max() and abs(getattr(self, "a", 0.0)) < 0.4):
             throttle_map.update(v_abs, self.u, min(self.dt, 2.0 * self.sample_rate))
+
+    ########################################
+    # fracao de "rolar" (0: PI normal; 1: acelerador zero) pela velocidade filtrada
+    def _coast_fraction(self, v_abs, vref_abs):
+        dt = float(self.dt) if np.isfinite(self.dt) and self.dt > 0 else 0.02
+        dt = min(dt, 0.1)
+        slow = getattr(self, "v_slow", None)
+        if slow is None or not np.isfinite(slow):
+            slow = v_abs
+        else:
+            slow += dt / (COAST_FILTER_S + dt) * (v_abs - slow)
+        self.v_slow = slow
+        if vref_abs <= 0.15:
+            return 0.0
+        low, high = COAST_SPEED
+        fraction = (np.clip((slow - vref_abs - COAST_EXCESS) / COAST_EXCESS, 0.0, 1.0)
+                    * np.clip((slow - low) / (high - low), 0.0, 1.0))
+        return float(fraction)
 
     ########################################
     # maior comando de throttle: 1 = PWM de 1,5 m/s (o maximo ate 24/11). No
