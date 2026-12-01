@@ -934,6 +934,10 @@ class RealStanleyFollower:
         # Trim fixo do carro (graus): ponto de partida do aprendido.
         self.trim_base = math.radians(float(self.settings.get('steering_trim_deg', 0.) or 0.))
         self.trim_sent = None
+        # Uma parada ArUco pode fazer o estimador perder o corredor. Memoriza
+        # a roda antes de parar e usa esse comando ate a faixa voltar valida.
+        self.sign_hold_steer = None
+        self.sign_hold_active = False
         # Rampa assimetrica da vref: sobe no maximo speed_rise_m_s2 (m/s^2) e
         # desce na hora. 0 mantem o passa-baixas simetrico speed_filter_s.
         self.speed_rise = nonnegative('speed_rise_m_s2', 0.)
@@ -1384,6 +1388,12 @@ class RealStanleyFollower:
         steering_factor = float('nan')
         speed_raw = float('nan')
         reference_valid = True
+        if sign_hold:
+            if not self.sign_hold_active:
+                self.sign_hold_steer = float(self.controller.steer)
+                self.sign_hold_active = True
+        else:
+            self.sign_hold_active = False
         if (isinstance(now, (int, float, np.number)) and math.isfinite(now)
                 and observation is not None):
             try:
@@ -1595,7 +1605,15 @@ class RealStanleyFollower:
             pursuit = (active and self.steering_law == 'pure_pursuit'
                        and math.isfinite(self.path_dkappa) and not search)
             self.pursuit_target = None
-            if pursuit:
+            if sign_hold:
+                # O carro parado nao fornece uma nova geometria confiavel da
+                # curva. Nao deixe o Stanley inverter o lado durante a espera.
+                steer = self.sign_hold_steer if self.sign_hold_steer is not None else self.controller.steer
+                self.controller.steer = steer
+                car.set_steer(self.steering_sign * steer)
+                self._record_command(now, steer)
+                active = bool(getattr(car, 'encoder_valid', True))
+            elif pursuit:
                 lookahead = float(np.clip(max(self.pursuit_min + self.pursuit_time*abs(stanley_speed),
                                               getattr(observation, 'min_lookahead_m', 0.) or 0.),
                                           self.pursuit_min, self.pursuit_max))
@@ -1629,8 +1647,19 @@ class RealStanleyFollower:
             car.vel_error_integral = 0.
             car.set_u(0.)
             self.speed_reason = 'parado'
+            preserve_sign_steer = (
+                self.sign_hold_steer is not None and errors is None
+                and not car.emergencia and not obstacle_detected
+                and getattr(car, 'encoder_valid', True)
+                and not reverse_gear and not reverse_requested and not moving_backward
+            )
             if path_exhausted:
                 steer = self.controller.steer
+                car.set_steer(self.steering_sign * steer)
+                self._record_command(now, steer)
+            elif preserve_sign_steer:
+                steer = self.sign_hold_steer
+                self.controller.steer = steer
                 car.set_steer(self.steering_sign * steer)
                 self._record_command(now, steer)
             else:
@@ -1638,6 +1667,10 @@ class RealStanleyFollower:
                 self._record_command(now, 0.)
                 self.reset(restart_steering=not finite_sample or car.v <= .08)
                 steer = 0.
+        elif line_seen and self.sign_hold_steer is not None and not sign_hold:
+            # A primeira referencia valida apos a liberacao volta ao controle
+            # normal; ate aqui, erros ausentes nao podem zerar a roda na saida.
+            self.sign_hold_steer = None
         if path_exhausted:
             self.status = 'Caminho ja visto esgotado sem cones: acelerador cortado, esterco mantido ate parar'
         elif active and holding and outlier:

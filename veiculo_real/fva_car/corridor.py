@@ -366,6 +366,7 @@ class CorridorEstimator:
         self.last_update_time = None
         self.last_visual_estimate = None
         self.blind_m = 0.
+        self.blind_s = 0.       # tempo sem cones enquanto o carro se desloca
         self.reach_m = math.nan  # cone aceito mais distante no ultimo quadro com cones (m de caminho)
         self.bad_frames = 0
         self.used_center = 0
@@ -411,6 +412,7 @@ class CorridorEstimator:
         if motion is None or not np.all(np.isfinite(motion)):
             # Sem odometria: estado parado, mas a incerteza cresce mais rapido.
             self.P = self.P + 4*timed + np.diag([.02**2, .03**2, .02, .1, 1e-4])
+            self.blind_s += dt  # sem odometria, nao e seguro presumir que ficou parado
             return
         dx, dy, dth = (float(v) for v in motion)
         if pose_frame and cfg.pose_offset_m:
@@ -430,6 +432,11 @@ class CorridorEstimator:
         self.x = x1
         self.P = jacobian @ self.P @ jacobian.T + noise
         self.blind_m += ds
+        # Uma parada voluntaria (ArUco/obstaculo) nao envelhece a distancia da
+        # trajetoria. A incerteza continua crescendo em timed; se o carro andar,
+        # o prazo volta a correr e memory_m continua sendo o limite principal.
+        if ds > 1e-4 or abs(dth) > 1e-4:
+            self.blind_s += dt
 
     # --------------------------------------------------------------- correcao
     def _point_covariance(self, points):
@@ -641,12 +648,13 @@ class CorridorEstimator:
         if used_left + used_right + used_center:
             self.last_update_time = timestamp
             self.blind_m = 0.
+            self.blind_s = 0.
         if self.x is None:
             return CorridorEstimate(False, 'PERDIDO', rejected=rejected,
                                     reason='Estimador aguardando cones (>=3, ou dos dois lados)')
         sigma = tuple(float(v) for v in np.sqrt(np.maximum(np.diag(self.P), 0.)))
         lost = (self.blind_m > cfg.memory_m or self.last_update_time is None
-                or timestamp - self.last_update_time > cfg.memory_s)
+                or self.blind_s > cfg.memory_s)
         if lost:
             state = 'PERDIDO'
         elif used_center and not (used_left or used_right):

@@ -298,6 +298,7 @@ COLORS = {"verde": "#00cc00", "vermelho": "#cc0000", "roxo": "#8000cc"}
 CAR_ICON = "🚗 "
 
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+VISION_QPS_RE = re.compile(r"\bvis[aã]o\s*=\s*(\d+(?:\.\d+)?)\s*fps\b", re.IGNORECASE)
 
 # Saida de cada comando/teste remoto fica NO CARRO, dentro de logs/ (o que o
 # "Coletar Dados" baixa): logs/terminal/<AAAA-MM-DD>/<HHhMMmSS>_<o-que-rodou>.log
@@ -1400,6 +1401,8 @@ class RsyncGUI(tk.Tk):
         self.test_output_queue = queue.Queue()
         self.test_status_pending = None
         self.test_status_mark = None
+        self.vision_qps_value = None
+        self.vision_qps_updated_at = None
 
         # Estilo definido antes de criar as abas para evitar larguras excessivas.
         style = ttk.Style(self)
@@ -1413,6 +1416,7 @@ class RsyncGUI(tk.Tk):
         self._fit_to_screen()
         self.after(50, self._flush_test_output)
         self.after(100, self._refresh_live_video)
+        self.after(500, self._refresh_vision_qps)
         # preenche a senha padrão (se houver)
         if DEFAULT_PASS:
             self.pass_entry.insert(0, DEFAULT_PASS)
@@ -2064,6 +2068,8 @@ class RsyncGUI(tk.Tk):
             mission, text="Iniciar usa o comando da aba Comandos."
         )
         self.mission_status.pack(side="left", padx=10)
+        self.vision_qps_status = ttk.Label(mission, text="Visão computacional: — QPS")
+        self.vision_qps_status.pack(side="right", padx=10)
         self.video_status = ttk.Label(
             parent, text="Execute main.py com a camera habilitada e clique em Conectar."
         )
@@ -3982,7 +3988,16 @@ echo 'SUCESSO: firmware gravado no Arduino Nano.'"""
         line = line.rstrip("\r\n")
         if not line:
             return
-        if ANSI_ESCAPE_RE.sub("", line).lstrip().startswith("DATA,"):
+        clean_line = ANSI_ESCAPE_RE.sub("", line)
+        qps = VISION_QPS_RE.search(clean_line)
+        if qps:
+            self.vision_qps_value = float(qps.group(1))
+            self.vision_qps_updated_at = time.monotonic()
+            self.ui(
+                self.vision_qps_status.configure,
+                text=f"Visão computacional: {self.vision_qps_value:.1f} QPS",
+            )
+        if clean_line.lstrip().startswith("DATA,"):
             try:
                 self.telemetry_queue.put((name, parse_telemetry_line(line)))
             except ValueError as exc:
@@ -3992,6 +4007,17 @@ echo 'SUCESSO: firmware gravado no Arduino Nano.'"""
                 )
         else:
             self.ui(self.cmdlog_write, f"[{name.upper()}] {line}")
+
+    def _refresh_vision_qps(self):
+        """Apaga a taxa quando a missão deixa de enviar diagnósticos recentes."""
+        updated = self.vision_qps_updated_at
+        if updated is None or time.monotonic() - updated > 3.0:
+            self.vision_qps_status.configure(text="Visão computacional: — QPS")
+        elif self.vision_qps_value is not None:
+            self.vision_qps_status.configure(
+                text=f"Visão computacional: {self.vision_qps_value:.1f} QPS"
+            )
+        self.after(1000, self._refresh_vision_qps)
 
     def _run_remote_cmds(self, targets, cmds, arduino_flash=False):
         """Executa no Raspberry e lê log persistente via SFTP com retomada por offset.
