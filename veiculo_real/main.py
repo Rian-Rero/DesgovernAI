@@ -121,7 +121,7 @@ parameters = {
     # 11 quadros/s, velocidade medida filtrada): k 1,5 -> 7,8 cm RMS, k 2,5 -> 5,8 cm,
     # sem toques; k 3 ainda melhor no simulador, mas o carro real tem mais ruido
     # (poucos cones por quadro): 2,5 deixa margem. --stanley-gain ajusta na pista.
-    "stanley_gain": 2.5,
+    "stanley_gain": 3.0,
     # Trajetoria de curva (fva_car/lateral.py, _racing_line_offset): com curva a
     # frente, a referencia vai ate racing_line_m para FORA (abre antes da curva,
     # ve mais cones dela) e volta ao centro dentro dela (racing_inside 1: so abre;
@@ -129,7 +129,10 @@ parameters = {
     # 12 q/s: folga minima ate os cones 20 -> 29 cm e todas as voltas completas
     # (com ruido e erro de calibracao tambem). Em pista larga (>= 1,7 m) piorava:
     # some sozinho acima de racing_full_width_m. 0 desliga.
-    "racing_line_m": 0.15,
+    "racing_line_m": 0.22,
+    "racing_apex_m": 0.10,
+    "racing_filter_s": 0.18,
+    "racing_lookahead_m": 2.5,
     "racing_inside": 1.0,
     # Tracado de corrida "apice" (24/11): chega por fora (racing_line_m), converge
     # para o apice (racing_apex_m para dentro) e compensa o arrasto da traseira
@@ -149,7 +152,6 @@ parameters = {
     # (15 iscas) e 19 -> 21 toques (6 iscas). Exigir 2 quadros concordando antes
     # de mudar foi pior (pedaladas 48 -> 39 so). 0 desliga (--memoria-tracado 0).
     "path_memory_s": 0.25,
-    "racing_apex_m": 0.0,
     "stanley_softening": 0.3,
     # Velocidade do termo de deslocamento do Stanley, atan(k*e/(ks + v)), com k e
     # ks fixos: a MEDIDA pelo encoder, filtrada (1a ordem, stanley_speed_filter_s).
@@ -1237,6 +1239,10 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                     print(sign.message, flush=True)
                 if previous_sign_state == "PARADO" and sign.state == "SAINDO":
                     echo_since = None
+                    grace = float(config.get("obstacle_resume_grace_s", 2.0) or 0.0)
+                    resume_until = max(resume_until, float(car.t) + grace)
+                    if grace > 0:
+                        print(f"PARE ArUco liberado; ultrassom em carencia por {grace:.1f} s.", flush=True)
                 if sign.stop:
                     if not math.isfinite(sign.remaining_m):
                         reason = "placa confirmada sem posicao confiavel"

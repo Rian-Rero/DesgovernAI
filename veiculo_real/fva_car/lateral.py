@@ -893,7 +893,8 @@ class RealStanleyFollower:
         self.racing_line = nonnegative('racing_line_m', 0.)
         self.racing_curvature = positive('racing_curvature', .5)
         self.racing_margin = nonnegative('racing_margin_m', .2)
-        self.racing_filter = nonnegative('racing_filter_s', .3)
+        self.racing_filter = nonnegative('racing_filter_s', .18)
+        self.racing_lookahead = positive('racing_lookahead_m', 2.5)
         self.racing_inside = nonnegative('racing_inside', 1.5)  # peso de "fechar" dentro da curva
         # So em pista estreita: inteiro ate racing_full_width_m de largura, zero a
         # partir de racing_zero_width_m (pista larga ja tem folga; abrir nela tirava
@@ -938,6 +939,7 @@ class RealStanleyFollower:
         # a roda antes de parar e usa esse comando ate a faixa voltar valida.
         self.sign_hold_steer = None
         self.sign_hold_active = False
+        self.sign_resume_started = None
         # Rampa assimetrica da vref: sobe no maximo speed_rise_m_s2 (m/s^2) e
         # desce na hora. 0 mantem o passa-baixas simetrico speed_filter_s.
         self.speed_rise = nonnegative('speed_rise_m_s2', 0.)
@@ -1189,6 +1191,24 @@ class RealStanleyFollower:
                 self.commands.pop()  # mesmo instante: vale o ultimo
             self.commands.append((float(now), float(steer)))
 
+    def _resume_sign_steer(self, steer, now, fresh):
+        """Transfere a roda retida para a visao sem uma inversao brusca."""
+        held = self.sign_hold_steer
+        if held is None:
+            return steer
+        if not fresh or not isinstance(now, (int, float, np.number)) or not math.isfinite(now):
+            self.controller.steer = held
+            return held
+        if self.sign_resume_started is None:
+            self.sign_resume_started = float(now)
+        progress = float(np.clip((float(now) - self.sign_resume_started) / .8, 0., 1.))
+        steer = held + progress*(steer - held)
+        self.controller.steer = steer
+        if progress >= 1.:
+            self.sign_hold_steer = None
+            self.sign_resume_started = None
+        return steer
+
     def _send_trim(self, car):
         """Trim no SERVO (Car.set_steer_trim), fora do esterco usado na odometria."""
         setter = getattr(car, 'set_steer_trim', None)
@@ -1233,7 +1253,8 @@ class RealStanleyFollower:
         largura: para fora ate a borda de fora menos o carro e a margem; para
         dentro ate a borda de dentro menos o carro, a margem e o arrasto da
         traseira."""
-        arcs = np.linspace(0., 2., 11)
+        arcs = np.linspace(0., self.racing_lookahead,
+                           max(11, int(round(self.racing_lookahead/.2)) + 1))
         profile = np.clip(curvature + self.path_dkappa*arcs, -self.max_curvature, self.max_curvature)
         peak = float(profile[np.argmax(np.abs(profile))])
         here = float(np.clip(curvature, -self.max_curvature, self.max_curvature))
@@ -1392,6 +1413,7 @@ class RealStanleyFollower:
             if not self.sign_hold_active:
                 self.sign_hold_steer = float(self.controller.steer)
                 self.sign_hold_active = True
+                self.sign_resume_started = None
         else:
             self.sign_hold_active = False
         if (isinstance(now, (int, float, np.number)) and math.isfinite(now)
@@ -1620,6 +1642,9 @@ class RealStanleyFollower:
                 raw, x, y = pure_pursuit_steer(errors, self.path_dkappa, lookahead,
                                                self.controller.wheelbase, self.max_curvature)
                 steer = self.controller.steer_to(raw, car.dt, gain, rate, steering_factor)
+                fresh_sign_path = (line_seen and not holding and not outlier and not soft
+                                   and bool(getattr(observation, 'valid', False)))
+                steer = self._resume_sign_steer(steer, now, fresh_sign_path)
                 self.pursuit_target = (lookahead, x, y)
                 car.set_steer(self.steering_sign * steer)
                 self._record_command(now, steer)
@@ -1630,6 +1655,9 @@ class RealStanleyFollower:
                         and math.isfinite(gyro) else math.nan)
                 steer = self.controller.update(lateral, heading, stanley_speed, car.dt, curvature, search,
                                                yaw_rate=gyro, steering_factor=steering_factor)
+                fresh_sign_path = (line_seen and not holding and not outlier and not soft
+                                   and bool(getattr(observation, 'valid', False)))
+                steer = self._resume_sign_steer(steer, now, fresh_sign_path)
                 car.set_steer(self.steering_sign * steer)
                 self._record_command(now, steer)
                 # O setter revalida a serial antes de enviar a direcao.
@@ -1667,10 +1695,6 @@ class RealStanleyFollower:
                 self._record_command(now, 0.)
                 self.reset(restart_steering=not finite_sample or car.v <= .08)
                 steer = 0.
-        elif line_seen and self.sign_hold_steer is not None and not sign_hold:
-            # A primeira referencia valida apos a liberacao volta ao controle
-            # normal; ate aqui, erros ausentes nao podem zerar a roda na saida.
-            self.sign_hold_steer = None
         if path_exhausted:
             self.status = 'Caminho ja visto esgotado sem cones: acelerador cortado, esterco mantido ate parar'
         elif active and holding and outlier:

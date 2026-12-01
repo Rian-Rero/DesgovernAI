@@ -70,10 +70,13 @@ class ArucoDetector:
         parameters = (aruco.DetectorParameters() if hasattr(aruco, "DetectorParameters")
                       else aruco.DetectorParameters_create())
         if small:
-            parameters.minMarkerPerimeterRate = .018
-            parameters.adaptiveThreshWinSizeMax = 19
+            # Marcador em movimento: a busca de tamanho original pode perder
+            # o quadrado de 8-15 px. Na segunda passada ampliada, aceita contornos
+            # menores e testa janelas maiores contra o borrado e o baixo contraste.
+            parameters.minMarkerPerimeterRate = .010
+            parameters.adaptiveThreshWinSizeMax = 23
             parameters.adaptiveThreshWinSizeStep = 4
-            parameters.polygonalApproxAccuracyRate = .06
+            parameters.polygonalApproxAccuracyRate = .08
             parameters.perspectiveRemovePixelPerCell = 8
         if hasattr(cv2.aruco, "ArucoDetector"):
             return aruco.ArucoDetector(aruco.getPredefinedDictionary(dictionary), parameters).detectMarkers
@@ -85,9 +88,9 @@ class ArucoDetector:
         corners, ids, _ = self._detect(gray)
         markers = self._markers(corners, ids)
         if not any(marker.marker_id == 1 for marker in markers):
-            # O PARE dos cones aparece na metade inferior. Amplia so essa regiao,
-            # com a mesma decodificacao do dicionario e sem afrouxar a correcao de bits.
-            top = int(gray.shape[0] * .62)
+            # O PARE aparece perto dos cones, mas pode estar mais alto quando
+            # a pista sobe ou a camera esta inclinada. Amplia a metade inferior.
+            top = int(gray.shape[0] * .48)
             enlarged = cv2.resize(gray[top:], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
             corners, ids, _ = self._detect_small(enlarged)
             markers.extend(marker for marker in self._markers(corners, ids, scale=2, top=top)

@@ -89,8 +89,8 @@ MISSION_DEFAULTS = {
     "path_memory": True,  # False: --memoria-tracado 0 (sem a memoria contra o esterco "pedalando")
     "max_speed": False,  # True: --politica-velocidade distancia (sem os tetos de cautela da visao)
     "one_worker": False,  # True: --auxiliares 1 (visao com 1 auxiliar; controle com 2 nucleos)
-    "stanley_gain": "2.5",  # --stanley-gain (ganho k do Stanley; 2.5 e o padrao do main.py)
-    "racing_line": "0.15",  # --abrir-curva (m para fora antes da curva; 0.15 e o padrao do main.py)
+    "stanley_gain": "3.0",  # --stanley-gain (ganho k do Stanley; 3.0 e o padrao do main.py)
+    "racing_line": "0.22",  # --abrir-curva (m para fora antes da curva; 0.22 e o padrao do main.py)
     "mission_time": "50",  # --tempo (s): a missao acaba sozinha depois disto
     "marker_side_cm": "",  # --placa-lado (cm na GUI): lado do quadrado preto do ArUco
     "marker_height_cm": "",  # --placa-altura (cm na GUI): altura do centro do ArUco
