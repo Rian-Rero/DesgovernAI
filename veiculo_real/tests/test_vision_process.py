@@ -212,6 +212,77 @@ class PipelineTests(VisionProcessTests):
         self.assertFalse(vision.workers[0].is_alive())
 
 
+class TwoWorkerPipelineTests(VisionProcessTests):
+    """Dois auxiliares revezando os quadros: mesmos casos, observacoes em ordem."""
+    def start(self, camera_factory, **kwargs):
+        return super().start(camera_factory, workers=2, **kwargs)
+
+    def test_both_workers_take_frames_and_observations_stay_in_order(self):
+        data, vision = self.start(FakeCamera)
+        self.assertEqual(len(vision.workers), 2)
+        vision.start()
+        try:
+            sequences, stamps = [], []
+            deadline = time.monotonic() + 20.
+            while len(sequences) < 12 and time.monotonic() < deadline:
+                observation = data['observation']
+                if observation is not None and (not sequences or observation.sequence != sequences[-1]):
+                    sequences.append(observation.sequence)
+                    stamps.append(observation.timestamp)
+                time.sleep(.005)
+            self.assertGreaterEqual(len(sequences), 12)
+            self.assertEqual(sequences, sorted(sequences))
+            self.assertEqual(stamps, sorted(stamps))          # quadro mais velho nunca depois de um novo
+            self.assertTrue(all(worker.is_alive() for worker in vision.workers))
+            self.assertEqual(vision.frames_lost, 0)
+        finally:
+            vision.stop()
+        self.assertFalse(any(worker.is_alive() for worker in vision.workers))
+
+
+def _camera_with_sign(**_):
+    from test_aruco import frame_with
+    camera = FakeCamera()
+    camera.frame = frame_with(1, side=80, at=(300, 60))
+    return camera
+
+
+class WorkerArucoTests(unittest.TestCase):
+    """Com 2 auxiliares o ArUco roda neles e as placas chegam a observacao."""
+    def test_marker_found_by_the_workers_reaches_the_observation(self):
+        folder = tempfile.mkdtemp()
+        calibration = Path(folder)/'camera.json'
+        calibration.write_text(json.dumps({'image_size': [640, 480], 'homography': HOMOGRAPHY}))
+        data = {'observation': None}
+        vision = VisionProcess(data, 'cones', calibration, {'aruco_every': 1}, poses=SharedPoseHistory(),
+                               camera_factory=_camera_with_sign, workers=2)
+        vision.start()
+        try:
+            deadline = time.monotonic() + 20.
+            while time.monotonic() < deadline:
+                observation = data['observation']
+                if observation is not None and observation.markers:
+                    break
+                time.sleep(.05)
+            self.assertEqual([m[0] for m in data['observation'].markers], [1])
+            self.assertIsNotNone(data['observation'].marker_scan)
+        finally:
+            vision.stop()
+
+
+class CoreLayoutTests(unittest.TestCase):
+    def test_second_worker_gets_the_spare_core_and_control_keeps_one(self):
+        from fva_car.system_health import core_layout, worker_core_layout
+        self.assertEqual(core_layout({'vision_workers': 1}, count=4), ([0, 1], [2, 3]))
+        self.assertEqual(worker_core_layout({'vision_workers': 1}, count=4), [[2, 3]])
+        self.assertEqual(core_layout({'vision_workers': 2}, count=4), ([0], [2, 3]))
+        self.assertEqual(worker_core_layout({'vision_workers': 2}, count=4), [[2, 3], [1]])
+        explicit = {'vision_workers': 2, 'cpu_cores': {'control': [0, 1], 'vision': [2], 'workers': [[3]]}}
+        self.assertEqual(worker_core_layout(explicit, count=4), [[3], [3]])
+        self.assertIsNone(worker_core_layout({'vision_workers': 2}, count=2))   # poucos nucleos: nao fixa
+        self.assertIsNone(worker_core_layout({'vision_workers': 2, 'cpu_cores': False}, count=4))
+
+
 class PipelineOrderTests(unittest.TestCase):
     """pipelined_vision sem processos: resultado igual ao sequencial."""
     def test_same_observations_as_sequential_and_old_results_dropped(self):

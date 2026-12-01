@@ -1702,3 +1702,184 @@ Testado e **não** adotado:
 - **Próximo passo:** para afinar os parâmetros do detector, gravar uma volta
   com a placa à vista em resolução cheia (`--record-frames 10`). Os quadros
   de evento são 320×240 e não servem para isso.
+
+## 01/12: perda de cones pela distância vista, governador de velocidade e ferramentas
+
+Logs da noite de 26/11 (`archive_0112`):
+- **O carro nunca chegou à referência pedida.** O fator de estado limitou a
+  velocidade em 46–56% do tempo ativo.
+- **O controle desligou 3 vezes com o carro andando.** Uma estimativa "incerta"
+  por 3 quadros zerava acelerador **e direção** por 0,25 s no meio da curva.
+
+### O que mudou
+- **Perda de cones** (`loss_policy`, padrão `distancia` nos cones): o carro
+  segue o **último caminho bom, levado pela odometria**, enquanto ele cobrir o
+  carro: `known_m` = cone aceito mais distante menos o andado.
+  - Não há rampa nem desligamento por quadros perdidos.
+  - A velocidade só cai o necessário para parar dentro do caminho já visto:
+    `v·0,2 + v²/(2·0,8) ≤ restante − 0,3 m`.
+  - Se o caminho visto acabar com o carro andando, o acelerador é cortado e
+    **o esterço é mantido** até parar. Antes ia a zero no meio da curva.
+  - Teto de segurança: 1,5 s sem imagem (`path_hold_max_s`).
+  - Um quadro com salto de curvatura (> 0,7 1/m) é descartado enquanto ainda
+    houver caminho visto à frente. Na pista virtual, o estimador às vezes
+    reiniciava no corredor errado em curva fechada.
+  - `--politica-perda quadros` volta ao comportamento antigo.
+- **Governador de velocidade** (`RealStanleyFollower._govern_speed`): todos os
+  limites num lugar só. O `car.csv` ganhou:
+  - `speed_limit_code`, o que limitou a referência neste passo (índice em
+    `fva_car/lateral.py` `SPEED_REASONS`: referencia, curva, previa,
+    caminho_conhecido, incerteza, teto_visao, fator_estado, perda, latencia,
+    externo, seguranca, rampa, parado);
+  - `known_path_m`;
+  - `uncertain_path`.
+- **Modo velocidade máxima** (`--politica-velocidade distancia`, caixa
+  "Velocidade máxima" na GUI): troca os tetos de cautela da visão (uma borda
+  0,9 m/s, recuperação 0,35, ×0,8/×0,85 por estado) pelo limite do caminho
+  visto e por um limite pela incerteza lateral à frente (cautela absoluta de
+  0,5 m/s).
+- **Estimador** (`CorridorEstimate`): exporta `known_m`, `path_sigma_m`
+  (incerteza a 1 m) e `uncertain_errors`. O debug por quadro também os grava.
+- **`cones_summary.json`:** grava a configuração efetiva completa (`config`)
+  e as duas políticas.
+
+### Validação (pista virtual)
+Condições do carro: direção com 0,18 s de atraso, imagem com 0,2–0,3 s,
+desaceleração rolando de 0,9 m/s², 5 pistas, 100 corridas por cenário,
+com e sem rajadas de 0,3 s sem cones a cada 3 s:
+
+| configuração | voltas | velocidade média | observação |
+|---|---|---|---|
+| antiga | 97–100/100 | 0,84–0,90 m/s | referência |
+| **padrão novo** (perda pela distância) | **igual** | igual | nenhum critério piorou |
+| velocidade máxima | 97–99/100 (−1 a −2) | **+7 a +10%** | ~20% mais pedaladas |
+
+As rajadas simuladas (~5 quadros) quase nunca passavam do limite antigo de 6
+quadros. O ganho do padrão novo é no carro: não desligar nem zerar a direção
+por estimativa incerta ou perda curta.
+
+O modo velocidade máxima é mais rápido porque entra mais rápido nas curvas
+vistas por uma borda só, e por isso às vezes perde a curva. **Fica como
+opção**: teste na pista, olhando o relatório.
+
+Testado e descartado:
+- seguir a trajetória "incerta" (`use_uncertain_path`: +1,4–2 cm, mais toques);
+- tirar os tetos e manter só o fator nas curvas (sem ganho);
+- limite de incerteza proporcional à referência (a 3 m/s ainda dava 1,2 m/s
+  no trecho incerto).
+
+### Ferramentas
+- `tools/benchmark_controle.py`: a bateria acima, com sementes fixas. Grava
+  `logs/benchmark_<versão>.json`, e com `--comparar ARQ` falha se algum
+  critério piorar. **Rode antes de cada ensaio.**
+- `tools/relatorio_volta.py <voltas>`: o que limitou a referência, perdas,
+  desligamentos andando, engasgo, pedaladas e ArUco de cada volta. Logs
+  antigos, sem `speed_limit_code`, são reconstruídos pelas colunas.
+- `tools/pista_virtual.py`:
+  - rajadas de perda (`SimCamera(blackout=(período, duração))`);
+  - atraso real da direção por padrão;
+  - o modo linha usa a configuração de linha do seguidor.
+
+## 01/12: dois auxiliares da visão (mais quadros por segundo)
+
+Nos ensaios de 26/11 a visão rodou a 14–19 q/s, com 190–240 ms de idade da
+imagem. Com o pipeline, os quadros/s são limitados pela etapa mais lenta: a
+detecção, 58–72 ms no Pi.
+
+- **`vision_workers: 2` (novo padrão).** Dois processos auxiliares revezam os
+  quadros. As observações continuam em ordem: um resultado mais velho que um
+  já usado é descartado.
+- **Núcleos do Pi 4** (`system_health.core_layout`/`worker_core_layout`):
+
+  | núcleo | o que roda |
+  |---|---|
+  | 0 | controle |
+  | 1 | 2º auxiliar |
+  | 2–3 | processo da visão + 1º auxiliar |
+
+  O laço de controle é um processo Python (GIL) e usa ~1 núcleo.
+  `cpu_cores: {"workers": [[...], ...]}` fixa os núcleos manualmente.
+- **ArUco nos auxiliares.** Com 2 auxiliares a etapa da imagem sobra, e o
+  processo da visão (etapa com estado) passa a limitar os quadros. Por isso o
+  ArUco (~1/3 dessa etapa) vai para os auxiliares, que buscam pelo número
+  global do quadro.
+- **Medido com processos reais no notebook**, núcleos como no Pi e câmera sem
+  limite:
+
+  | configuração | quadros/s | idade da imagem |
+  |---|---|---|
+  | 1 auxiliar | 43 | 84 ms |
+  | 2 auxiliares, ArUco no processo da visão | 46 | 100 ms |
+  | 2 auxiliares, ArUco nos auxiliares | **59** | 83 ms |
+
+  No Pi, estima-se de 14–19 para ~20 q/s ou mais (a câmera dá 30).
+- **Para conferir no carro:** `tools/relatorio_volta.py` agora mostra o
+  período do laço de controle. Antes (26/11, controle em 2 núcleos): mediana
+  21,9 ms, p99 40 ms, 1,2% dos passos acima de 40 ms. Se piorar com o controle
+  num núcleo só, use `--auxiliares 1` ou a caixa "Visão com 1 auxiliar" da GUI.
+- **O que não vale a pena** (perfil de 01/12): a etapa com estado ficou em
+  ~2,9 ms por quadro no notebook, espalhada (estimador ~1 ms, mapa de reserva
+  ~0,6 ms, rastreio ~0,7 ms). Otimizações com saída idêntica dariam ~10%.
+  Baixar a resolução abaixo de 320 px perde cones longe.
+
+## 01/12: detecção compilada com numba
+
+`tools/cone_kernels.py`: as duas partes em Python puro que rodam dezenas de
+vezes por quadro foram compiladas com numba:
+- `contact`: decide se a mancha é cone e onde fica a base;
+- `_apexes`: conta os picos do topo da mancha.
+
+O kernel lê direto a imagem de rótulos do `connectedComponents`, sem criar a
+máscara de cada mancha, e faz **a mesma conta na mesma ordem**.
+
+- **Resultado idêntico:** nos 361 quadros reais saem os mesmos erros, estado
+  do estimador, pontos dos cones e contagens de recusa por motivo.
+  `tests/test_cone_kernels.py` compara os dois caminhos em 60 cenas sintéticas
+  (cones, colados, reflexo, borda, ruído), com e sem checagem de tamanho.
+- **Notebook:** a detecção caiu de 3,48 para 2,70 ms por quadro (−22%). No
+  pipeline com 2 auxiliares, de 57,5 para ~62 q/s (+7%), porque aí quem limita
+  é o processo da visão. No Pi o Python pesa ~12× mais, então o ganho na
+  detecção deve ser maior.
+- **Sem numba (ou com `FVA_SEM_NUMBA=1`):** usa o caminho numpy de antes. Na
+  partida o terminal mostra qual dos dois está em uso.
+- **Compilação:** fica em cache em `tools/__pycache__` e roda ao criar o
+  detector, antes de os motores andarem.
+  - No notebook: 1,4 s a primeira vez, 0,1 s com cache.
+  - No Pi a primeira vez leva mais; o prazo de partida da visão subiu para 90 s.
+  - Qualquer mudança em `cone_kernels.py` recompila.
+- **Não compilado de propósito:** a separação de cones colados por cortes, que
+  ainda chama `connectedComponents`. Levá-la ao numba exigiria reimplementar
+  os componentes conexos com a mesma ordem de rótulos do OpenCV, e o ganho
+  seria de ~7%.
+
+**No carro, pela GUI, sem internet no carro** (aba de envio de arquivos,
+botão "⚙ Numba (offline): instalar e compilar"). O hotspot do carro não tem
+internet, então é o mesmo botão em 3 cliques:
+1. **No hotspot do carro.** A GUI lê o Python, a arquitetura, a glibc e o
+   numpy do carro e anota em `~/.cache/fva_pacotes_carro/carro_<nome>.json`.
+2. **Com o notebook na internet** (o carro não precisa estar visível). Baixa
+   o numba e o llvmlite certos para o carro, ~62 MB, compatíveis com o numpy
+   que já está nele, para `~/.cache/fva_pacotes_carro/`.
+3. **De volta ao hotspot.** Envia os pacotes pelo SSH, instala sem internet
+   (`pip --user --no-index --no-deps`, sem mexer no numpy do carro; tenta
+   também `--break-system-packages`, exigido pelo Raspberry Pi OS) e compila.
+
+Se o notebook tiver internet e estiver no hotspot ao mesmo tempo (cabo de
+rede, por exemplo), um clique só faz tudo. O log diz a cada clique qual é o
+próximo passo.
+
+Depois disso é automático:
+- cada "Enviar arquivos" com a pasta do código compila a detecção logo após
+  o envio;
+- a missão compila na partida se faltar o cache.
+
+Raspberry Pi OS **32 bits** (armv7l): não existe pacote do numba, e a GUI
+avisa. O carro segue pelo caminho numpy. Com o sistema de 64 bits funciona.
+
+Sem a GUI, com internet no carro:
+```bash
+pip install --user numba
+```
+```bash
+python3 tools/cone_kernels.py
+```

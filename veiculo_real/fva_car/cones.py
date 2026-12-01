@@ -225,6 +225,13 @@ def side_evidence(green, red, max_range=SIDE_MAX_RANGE_M):
 @dataclass(frozen=True)
 class ConeObservation(LineObservation):
     reference_source: str = "cones"
+    # Do estimador (corridor_fields): caminho a frente coberto por cones vistos
+    # (m), incerteza lateral a frente (m), velocidade de cautela pedida e os
+    # erros de uma trajetoria so "incerta" (sem errors validos).
+    path_known_m: float = math.nan
+    path_sigma_m: float = math.nan
+    path_slow: bool = False
+    uncertain_errors: tuple | None = None
     red_pixels: tuple = ()
     green_pixels: tuple = ()
     center_pixels: tuple = ()
@@ -238,6 +245,19 @@ class ConeObservation(LineObservation):
     marker_timestamp: float | None = None
     marker_scan: int | None = None
 
+
+
+def corridor_fields(estimate):
+    """Campos novos da observacao pelo CorridorEstimate (detector e pista virtual)."""
+    if estimate is None:
+        return {}
+    fields = dict(path_known_m=float(getattr(estimate, 'known_m', math.nan)),
+                  path_sigma_m=float(getattr(estimate, 'path_sigma_m', math.nan)),
+                  path_slow=bool(estimate.slow))
+    soft = getattr(estimate, 'uncertain_errors', None)
+    if soft is not None and estimate.state_vector is not None:
+        fields['uncertain_errors'] = tuple(float(v) for v in soft)
+    return fields
 
 
 class RealConeDetector:
@@ -340,6 +360,10 @@ class RealConeDetector:
                          PathSettings(roi_top=0, min_span=15, h_max=35, s_min=25, dashed=True, dash_gap=120))
             self.line[1].reset(anchor=.5)
         self.line_frames = 0
+        # Partes da deteccao compiladas (numba): compila/carrega do cache agora,
+        # antes do primeiro quadro (e antes de o carro andar).
+        from tools.cone_path import kernels_warm_up
+        kernels_warm_up()
         self.aruco_every = int(aruco_every or 0)
         self.aruco = None
         self.aruco_frames = 0
@@ -537,8 +561,9 @@ class RealConeDetector:
             recovery = estimate.slow
             reason = estimate.reason
             speed_factor = estimate.speed_factor if valid else 1.
-            if valid:
+            if (valid or getattr(estimate, 'uncertain_errors', None) is not None) and estimate.state_vector is not None:
                 path_dkappa = float(estimate.state_vector[3])
+            if valid:
                 if estimate.reference_state in ('SO_EXTERNA', 'SO_INTERNA', 'UMA_BORDA_RETA'):
                     speed_cap = self.corridor.settings.one_border_speed
                 one_border_curve = estimate.state in ('SO_EXTERNA', 'SO_INTERNA')
@@ -577,7 +602,7 @@ class RealConeDetector:
             speed_limit=CONE_RECOVERY_SPEED if valid and recovery else speed_cap,
             speed_factor=speed_factor, path_dkappa=path_dkappa, one_border_curve=one_border_curve,
             reason=reason, debug=debug, min_lookahead_m=min_lookahead, lateral_sigma_m=sigma_e,
-            corridor_width_m=width, **metadata)
+            corridor_width_m=width, **corridor_fields(estimate), **metadata)
         return self.with_preview(observation) if self.render_preview else observation
 
     def _corridor_sides(self, green, red, fallback):

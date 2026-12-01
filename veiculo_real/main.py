@@ -361,7 +361,12 @@ parameters = {
     # a etapa com estado (rastreio, estimador, mapa, ArUco) do quadro anterior.
     # Mesmo resultado quadro a quadro, ~1,7x mais quadros por segundo nos 2
     # nucleos da visao. 0 volta ao sequencial (--sem-pipeline).
-    "vision_workers": 1,
+    # 2 (desde 01/12): os auxiliares revezam os quadros e o ArUco vai para eles;
+    # o 2o usa o nucleo 1 e o controle fica so no 0 (system_health.core_layout).
+    # Processos reais no notebook, nucleos como no Pi: 43 -> 59 q/s, mesmo atraso
+    # da imagem. No Pi (ensaios de 26/11: 14-19 q/s) estima-se ~20+ q/s. Confira o
+    # periodo do laco de controle no tools/relatorio_volta.py; --auxiliares 1 volta.
+    "vision_workers": 2,
     # Largura do processamento dos cones (0 = 640 original). 320: deteccao ~2,5x mais
     # rapida (no Pi ~95 -> ~35 ms; ensaios de 10/11 rodaram a 6-9 quadros/s com
     # 260-290 ms de atraso). Nos 617 quadros reais de 10/11, em relacao a 640:
@@ -636,6 +641,22 @@ def aruco_marker_height_m(config):
     return None if height is None else float(height)
 
 
+def json_safe(value):
+    """Copia serializavel em JSON (objetos viram texto; nan/inf viram None)."""
+    if isinstance(value, dict):
+        return {str(key): json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_safe(item) for item in value]
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (int, float, np.integer, np.floating)):
+        value = float(value) if isinstance(value, (float, np.floating)) else int(value)
+        return value if not isinstance(value, float) or math.isfinite(value) else None
+    if isinstance(value, Path):
+        return str(value)
+    return repr(value)
+
+
 def sign_controller(config, mode):
     """SignController das placas ArUco pela configuracao, ou None."""
     value = config.get("aruco")
@@ -841,6 +862,13 @@ def follower_config(config, mode, corridor):
         return config
     # Sem chaveamento para linha nem esterco de busca: durante a tolerancia
     # continua a trajetoria ja identificada com a vref calculada pela curva.
+    # Perda de cones pela distancia do caminho ja visto (fva_car/lateral.py
+    # loss_policy): sem rampa nem desligamento por quadros perdidos e sem zerar a
+    # direcao no meio da curva. Velocidade (speed_policy): "antigo" mantem os
+    # tetos de cautela da visao; "distancia" os troca pelo caminho visto e pela
+    # incerteza (mais rapido, menos robusto; README, 01/12).
+    config["speed_policy"] = config.get("speed_policy", "antigo")
+    config["loss_policy"] = config.get("loss_policy", "distancia")
     config["line_loss_frames"] = config.get("cone_loss_frames", 6)
     config["line_loss_tolerance"] = config.get("cone_loss_tolerance", 0.6)
     if corridor is not None:
@@ -957,11 +985,12 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
     # controle. Um carro injetado (testes, simulacao) fornece as proprias
     # imagens por get_image(), entao a visao continua em threads.
     use_process = bool(config.get("vision_process", True)) and car_factory is None
-    control_cores = vision_cores = None
+    control_cores = vision_cores = worker_cores = None
     if use_process:
-        from fva_car.system_health import core_layout, pin_process
+        from fva_car.system_health import core_layout, pin_process, worker_core_layout
 
         control_cores, vision_cores = core_layout(config)
+        worker_cores = worker_core_layout(config)
         # Antes de criar as threads de transmissao, gravacao e recepcao: elas herdam.
         control_cores = pin_process(control_cores) if control_cores else None
     poses = None
@@ -1000,7 +1029,7 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                                    estimator=line_estimator_settings(config))
         vision = VisionProcess(vision_data, mode, config["camera_calibration_file"], detector_kwargs,
                                camera_settings=config.get("camera_settings") or {}, poses=poses,
-                               cpu_cores=vision_cores,
+                               cpu_cores=vision_cores, worker_cores=worker_cores,
                                workers=int(config.get("vision_workers", 0) or 0) if mode == "cones" else 0)
         try:
             # Abre a camera antes dos motores: falha cedo sem mover o carro.
@@ -1009,9 +1038,15 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
             if stream is not None:
                 stream.close()
             raise
+        from tools.cone_kernels import KERNELS
+        print("Deteccao de cones: " + ("compilada (numba)" if KERNELS else
+                                       "numpy (numba nao instalado: pip install numba; ver README)"), flush=True)
         print(f"Visao: processo separado (pid {vision.process.pid})"
               + (f" | nucleos: controle {control_cores}, visao {getattr(vision, 'cpu_cores', None)}"
-                 if control_cores or getattr(vision, "cpu_cores", None) else ""), flush=True)
+                 if control_cores or getattr(vision, "cpu_cores", None) else "")
+              + (f" | auxiliares: {len(getattr(vision, 'workers', []))} (nucleos {worker_cores})"
+                 if getattr(vision, "workers", None) else ""),
+              flush=True)
     if car_factory is None:
         from fva_car import Car
 
@@ -1045,8 +1080,15 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                 "throttle_learning": bool(config.get("throttle_learning", False)),
                 "velocity_reference": float(config.get("velocity_reference", 0.0)),
                 "cpu_cores": {"control": control_cores,
-                              "vision": getattr(vision, "cpu_cores", None)},
+                              "vision": getattr(vision, "cpu_cores", None),
+                              "workers": worker_cores},
+                "vision_workers": len(getattr(vision, "workers", []) or []),
+                "speed_policy": follower.speed_policy,
+                "loss_policy": follower.loss_policy,
             }
+            # Configuracao EFETIVA completa (o que for serializavel): para saber
+            # depois exatamente com o que a volta rodou.
+            recorder.notes["config"] = json_safe(config)
         except OSError as error:
             print(f"Debug de cones desativado: {error}", flush=True)
     stop_event = threading.Event()
@@ -1575,6 +1617,16 @@ def main():
                         help="Amortecimento do Stanley pela guinada medida, em s (0 = desligado; teste 0.1-0.3)")
     parser.add_argument("--atraso-direcao", type=float, metavar="S",
                         help="Atraso da direcao previsto pelo Stanley, s (padrao 0.16; 0 desliga o preditor)")
+    parser.add_argument("--politica-velocidade", choices=("antigo", "distancia"),
+                        help="Cones: 'distancia' tira os tetos de cautela da visao (uma borda 0,9; recuperacao"
+                             " 0,35; fatores por estado) e limita pelo caminho ja visto e pela incerteza:"
+                             " ~10%% mais rapido na pista virtual, um pouco menos robusto (padrao antigo)")
+    parser.add_argument("--politica-perda", choices=("distancia", "quadros"),
+                        help="Cones, perda de cones: 'distancia' segue o caminho ja visto enquanto ele cobrir"
+                             " o carro (padrao); 'quadros' e o hold antigo por quadros perdidos")
+    parser.add_argument("--auxiliares", type=int, choices=(1, 2, 3), metavar="N",
+                        help="Processos auxiliares da deteccao de cones (padrao 1). 2: o controle fica so no"
+                             " nucleo 0 e o 2o auxiliar usa o 1 (mais quadros por segundo; ver README)")
     parser.add_argument("--sem-pipeline", action="store_true",
                         help="Visao sequencial, sem o processo auxiliar (vision_workers = 0)")
     parser.add_argument("--sem-nucleos", action="store_true",
@@ -1701,6 +1753,12 @@ def main():
         if not 0 <= args.atraso_direcao <= .5:
             parser.error("--atraso-direcao deve estar entre 0 e 0.5 s")
         settings["steer_delay_s"] = args.atraso_direcao
+    if args.politica_velocidade is not None:
+        settings["speed_policy"] = args.politica_velocidade
+    if args.politica_perda is not None:
+        settings["loss_policy"] = args.politica_perda
+    if args.auxiliares is not None:
+        settings["vision_workers"] = args.auxiliares
     if args.sem_pipeline:
         settings["vision_workers"] = 0
     if args.sem_nucleos:

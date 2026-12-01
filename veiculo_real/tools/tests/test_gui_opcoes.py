@@ -144,6 +144,100 @@ class MissionOptionsTests(unittest.TestCase):
         self.assertNotIn("--largura-pista", gui.build_main_command({"track_width": "1,3"}))
         self.assertNotIn("--esterco-esquerda", gui.build_main_command({"steer_left": "abc"}))
 
+    def test_numba_script_compiles_and_only_installs_when_asked(self):
+        compile_only = gui.numba_script("/home/alunos/Desktop/fva", install=False)
+        self.assertIn("cd /home/alunos/Desktop/fva", compile_only)
+        self.assertIn("python3 tools/cone_kernels.py", compile_only)
+        self.assertNotIn("pip install", compile_only)
+        install = gui.numba_script("/home/alunos/Desktop/fva", install=True)
+        self.assertIn("pip install --user numba", install)
+        self.assertIn("--break-system-packages", install)   # Raspberry Pi OS (externally-managed)
+        self.assertLess(install.index("pip install"), install.index("tools/cone_kernels.py"))
+
+    def test_prepare_numba_reports_each_outcome(self):
+        from types import SimpleNamespace
+
+        def client(status, text="", error=None):
+            def run(command, timeout=None):
+                if error:
+                    raise error
+                out = SimpleNamespace(read=lambda: text.encode(),
+                                      channel=SimpleNamespace(recv_exit_status=lambda: status))
+                return None, out, SimpleNamespace(read=lambda: b"")
+            return SimpleNamespace(exec_command=run)
+        logs = []
+        self.assertTrue(gui.prepare_numba(client(0, "numba: deteccao compilada em 9.0 s"), "/x", logs.append))
+        self.assertTrue(any("compilada" in line for line in logs))
+        logs.clear()
+        self.assertFalse(gui.prepare_numba(client(2, "SEM_NUMBA"), "/x", logs.append))
+        self.assertTrue(any("instalar e compilar" in line for line in logs))
+        logs.clear()
+        self.assertFalse(gui.prepare_numba(client(0, error=OSError("sem rede")), "/x", logs.append))
+        self.assertTrue(any("sem rede" in line for line in logs))
+
+    def test_offline_numba_download_installs_and_platforms(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        env = {"py": "311", "machine": "aarch64", "glibc": "2.36", "numpy": "1.24.2", "numba": None}
+        tags = gui.numba_platforms(env)
+        self.assertIn("manylinux2014_aarch64", tags)
+        self.assertIn("manylinux_2_28_aarch64", tags)   # o numba 0.6x vem com esta tag
+        self.assertNotIn("manylinux_2_37_aarch64", tags)
+        self.assertIsNone(gui.numba_platforms(dict(env, machine="armv7l")))   # Pi 32 bits: nao ha numba
+        with tempfile.TemporaryDirectory() as root:
+            calls = []
+
+            def runner(command, **_):
+                calls.append(command)
+                folder = Path(command[command.index("-d") + 1])
+                for name in ("numba-0.68.1-cp311-cp311-manylinux_2_28_aarch64.whl",
+                             "llvmlite-0.50.0-cp311-cp311-manylinux_2_28_aarch64.whl",
+                             "numpy-1.24.2-cp311-cp311-manylinux2014_aarch64.whl"):
+                    (folder/name).write_bytes(b"x")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            logs = []
+            self.assertIsNone(gui.numba_wheels(env, root))
+            wheels = gui.download_numba(env, logs.append, root=root, runner=runner)
+            self.assertEqual([p.name.split("-")[0] for p in wheels], ["numba", "llvmlite"])   # numpy fica
+            command = calls[0]
+            self.assertIn("numba>=0.57", command)
+            self.assertIn("numpy==1.24.2", command)        # compativel com o numpy que ja esta no carro
+            self.assertIn("--only-binary=:all:", command)
+            self.assertEqual(command[command.index("--python-version") + 1], "311")
+            self.assertEqual(gui.numba_wheels(env, root), wheels)
+            failed = gui.download_numba(dict(env, numpy="1.26.0"), logs.append, root=root,
+                                        runner=lambda c, **_: SimpleNamespace(returncode=1, stdout="",
+                                                                              stderr="No route to host"))
+            self.assertIsNone(failed)
+            self.assertIn("internet", logs[-1])
+        script = gui.numba_install_script("/tmp/fva_pacotes", ["numba-x.whl", "llvmlite-y.whl"])
+        self.assertIn("--no-index --no-deps", script)          # sem internet e sem mexer no numpy
+        self.assertIn("--break-system-packages", script)
+        self.assertIn("/tmp/fva_pacotes/numba-x.whl", script)
+        reply = json.dumps(env)
+        client = SimpleNamespace(exec_command=lambda command, timeout=None: (
+            None, SimpleNamespace(read=lambda: reply.encode()), None))
+        self.assertEqual(gui.car_python_env(client), env)
+
+    def test_car_env_script_runs(self):
+        import json
+        import subprocess
+        import sys
+        env = json.loads(subprocess.run([sys.executable, "-c", gui.CAR_ENV_SCRIPT], capture_output=True,
+                                        text=True, check=True).stdout)
+        self.assertEqual(set(env), {"py", "machine", "glibc", "numpy", "numba"})
+
+    def test_one_worker_option_reaches_main(self):
+        self.assertNotIn("--auxiliares", gui.build_main_command({}))
+        self.assertEqual(parsed(gui.build_main_command({"one_worker": True}))["vision_workers"], 1)
+
+    def test_max_speed_option_reaches_main(self):
+        self.assertNotIn("--politica-velocidade", gui.build_main_command({}))
+        command = gui.build_main_command({"max_speed": True})
+        self.assertEqual(parsed(command)["speed_policy"], "distancia")
+
     def test_only_main_lines_are_rewritten(self):
         self.assertEqual(gui.with_main_command("ls\npython3 -u main.py --speed 0.7\necho fim", "python3 -u main.py X"),
                          "ls\npython3 -u main.py X\necho fim")

@@ -81,4 +81,5 @@ class MapPath:
         return CorridorEstimate(True, 'MAPA', (e, psi, kappa), float(width), estimate.sigma,
                                 (len(left), len(right)), estimate.rejected, estimate.blind_m,
                                 'Mapa (SLAM) + tracado SVM: estimador sem cones suficientes', vector, slow=True,
-                                learned_width_m=estimate.learned_width_m)
+                                learned_width_m=estimate.learned_width_m,
+                                known_m=float(np.max(np.concatenate((left[:, 0], right[:, 0])))))

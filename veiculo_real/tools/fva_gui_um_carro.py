@@ -87,6 +87,8 @@ MISSION_DEFAULTS = {
     "imu": True,  # False: --sem-imu (guinada pelo modelo da direcao)
     "aruco": True,  # False: --sem-aruco (placas ArUco: ID 1 = PARE)
     "path_memory": True,  # False: --memoria-tracado 0 (sem a memoria contra o esterco "pedalando")
+    "max_speed": False,  # True: --politica-velocidade distancia (sem os tetos de cautela da visao)
+    "one_worker": False,  # True: --auxiliares 1 (visao com 1 auxiliar; controle com 2 nucleos)
     "stanley_gain": "2.5",  # --stanley-gain (ganho k do Stanley; 2.5 e o padrao do main.py)
     "racing_line": "0.15",  # --abrir-curva (m para fora antes da curva; 0.15 e o padrao do main.py)
     "mission_time": "50",  # --tempo (s): a missao acaba sozinha depois disto
@@ -116,6 +118,8 @@ CONE_ONLY_OPTIONS = (
     "cone_map",
     "aruco",
     "path_memory",
+    "max_speed",
+    "one_worker",
 )
 LINE_ONLY_OPTIONS = ("line_highcam",)
 
@@ -182,6 +186,10 @@ def build_main_command(options: dict) -> str:
             parts.append("--sem-aruco")
         if o["estimator"] and not o["path_memory"]:
             parts.append("--memoria-tracado 0")
+        if o["estimator"] and o.get("max_speed"):
+            parts.append("--politica-velocidade distancia")
+        if o.get("one_worker"):
+            parts.append("--auxiliares 1")
     if not o["speed_cap"]:
         parts.append("--sem-teto-ultrassom")
     if not o["cpu_cores"]:
@@ -477,6 +485,10 @@ def command_label(command: str) -> str:
             parts.append("sem-aruco")
         if options.get("--memoria-tracado") in ("0", "0.0"):
             parts.append("sem-memoria")
+        if options.get("--politica-velocidade") == "distancia":
+            parts.append("velocidade-max")
+        if options.get("--auxiliares") == "1":
+            parts.append("1aux")
         if "--old-start" in options:
             parts.append("partida-antiga")
         elif options.get("--throttle-offset"):
@@ -635,6 +647,175 @@ def local_tree(local_dir: str, skipped: dict = None) -> dict:
             rel = name if top else posixpath.join(*rel_root.split(os.sep), name)
             files[rel] = (info.st_size, int(info.st_mtime), path)
     return files
+
+
+def numba_script(workdir: str, install: bool) -> str:
+    """Script do carro: (instala o numba e) compila a deteccao (tools/cone_kernels.py).
+
+    Saidas: 0 compilado; 2 numba ausente (e nao instalado); 3 pasta inexistente.
+    O pip do Raspberry Pi OS recusa instalar no Python do sistema
+    (externally-managed): tenta normal e, se falhar, com --break-system-packages
+    (so no usuario, --user)."""
+    lines = [f"cd {shlex.quote(workdir)} || exit 3"]
+    if install:
+        lines += [
+            'if ! python3 -c "import numba" 2>/dev/null; then',
+            '  echo "Instalando numba no carro (alguns minutos)..."',
+            "  python3 -m pip install --user numba 2>&1 | tail -n 2",
+            '  python3 -c "import numba" 2>/dev/null || '
+            "python3 -m pip install --user --break-system-packages numba 2>&1 | tail -n 2",
+            "fi",
+        ]
+    lines += [
+        'python3 -c "import numba" 2>/dev/null || { echo SEM_NUMBA; exit 2; }',
+        "python3 tools/cone_kernels.py",
+    ]
+    return "\n".join(lines)
+
+
+def prepare_numba(client, workdir: str, log, install=False, timeout=900.):
+    """Compila (e, com install, instala) a deteccao com numba no carro; True se compilou.
+
+    Chamado depois de cada envio de codigo (so compila: a 1a volta nao espera a
+    compilacao) e pelo botao "Numba: instalar e compilar"."""
+    command = "bash -lc " + shlex.quote(numba_script(workdir, install))
+    try:
+        _, out, err = client.exec_command(command, timeout=timeout)
+        text = _output_text(out).strip()
+        status = out.channel.recv_exit_status()
+        problem = _output_text(err).strip()
+    except Exception as error:  # noqa: BLE001 - so informa; o carro funciona sem numba
+        log(f"⚠️ Numba: falha ao rodar no carro: {error}")
+        return False
+    for line in text.splitlines():
+        if line.strip() and line.strip() != "SEM_NUMBA":
+            log("   " + line.strip())
+    if status == 0:
+        log("⚡ Detecção compilada no carro (numba).")
+        return True
+    if status == 2:
+        log("ℹ️ Numba não está instalado no carro: a detecção usa numpy (funciona, mais lenta)."
+            " Use o botão “⚙ Numba (offline): instalar e compilar”." if not install else
+            "❌ Não foi possível instalar o numba no carro (sem internet ou pip). A detecção segue em numpy."
+            + (f" {problem.splitlines()[-1]}" if problem else ""))
+        return False
+    log(f"⚠️ Numba: o carro respondeu com código {status}. {problem[-300:]}")
+    return False
+
+
+# Pacotes do numba para o carro, baixados no notebook (com internet) e instalados
+# no carro sem internet (o hotspot do carro nao tem internet).
+NUMBA_CACHE = Path.home() / ".cache" / "fva_pacotes_carro"
+NUMBA_MIN = "0.57"
+CAR_ENV_SCRIPT = (
+    "import json, platform, sys\n"
+    "env = {'py': '%d%d' % sys.version_info[:2], 'machine': platform.machine(),"
+    " 'glibc': platform.libc_ver()[1] or '2.31'}\n"
+    "try:\n    import numpy; env['numpy'] = numpy.__version__\n"
+    "except ImportError:\n    env['numpy'] = None\n"
+    "try:\n    import numba; env['numba'] = numba.__version__\n"
+    "except ImportError:\n    env['numba'] = None\n"
+    "print(json.dumps(env))\n"
+)
+
+
+def car_python_env(client) -> dict:
+    """Python, arquitetura, glibc, numpy e numba do carro (para baixar o pacote certo)."""
+    command = "python3 -c " + shlex.quote(CAR_ENV_SCRIPT)
+    _, out, _ = client.exec_command(command, timeout=30)
+    return json.loads(_output_text(out).strip().splitlines()[-1])
+
+
+def numba_folder(env: dict, root=NUMBA_CACHE) -> Path:
+    return Path(root) / f"cp{env['py']}-{env['machine']}-numpy{env.get('numpy')}"
+
+
+def numba_platforms(env: dict):
+    """Tags de plataforma do pip para o carro; None se nao ha numba para ela."""
+    machine = env.get("machine")
+    if machine not in ("aarch64", "x86_64"):
+        return None  # Pi 32 bits (armv7l): nao ha pacote do numba (piwheels so tem o 0.1)
+    major, minor = (int(v) for v in str(env.get("glibc") or "2.31").split(".")[:2])
+    tags = [f"manylinux2014_{machine}"]
+    tags += [f"manylinux_{major}_{m}_{machine}" for m in range(17, minor + 1)]
+    return tags
+
+
+def numba_wheels(env: dict, root=NUMBA_CACHE):
+    """[numba, llvmlite] ja baixados para este carro, ou None."""
+    folder = numba_folder(env, root)
+    found = {}
+    for path in sorted(folder.glob("*.whl")) if folder.is_dir() else []:
+        name = path.name.split("-")[0].lower()
+        if name in ("numba", "llvmlite"):
+            found[name] = path
+    return [found["numba"], found["llvmlite"]] if len(found) == 2 else None
+
+
+def download_numba(env: dict, log, root=NUMBA_CACHE, runner=subprocess.run):
+    """Baixa no NOTEBOOK (com internet) o numba + llvmlite para o carro; lista ou None."""
+    platforms = numba_platforms(env)
+    if platforms is None:
+        log(f"❌ Não há pacote do numba para este carro ({env.get('machine')}, Raspberry Pi OS 32 bits):"
+            " a detecção segue em numpy. Com o sistema de 64 bits, dá.")
+        return None
+    folder = numba_folder(env, root)
+    folder.mkdir(parents=True, exist_ok=True)
+    command = [sys.executable, "-m", "pip", "download", f"numba>={NUMBA_MIN}", "--only-binary=:all:",
+               "--python-version", env["py"], "--implementation", "cp", "-d", str(folder)]
+    if env.get("numpy"):  # numba compativel com o numpy que JA esta no carro
+        command.append(f"numpy=={env['numpy']}")
+    for tag in platforms:
+        command += ["--platform", tag]
+    log(f"⬇ Baixando numba para o carro (Python {env['py'][0]}.{env['py'][1:]}, {env['machine']},"
+        f" numpy {env.get('numpy')})...")
+    result = runner(command, capture_output=True, text=True, timeout=900)
+    if result.returncode != 0:
+        tail = (result.stderr or result.stdout or "").strip().splitlines()[-1:]
+        log("❌ Download falhou (o notebook está na internet?) " + (tail[0] if tail else ""))
+        return None
+    wheels = numba_wheels(env, root)
+    if wheels is None:
+        log("❌ O download não trouxe numba e llvmlite para esta plataforma.")
+        return None
+    log(f"✅ Baixado em {folder} ({sum(p.stat().st_size for p in wheels)/1e6:.0f} MB).")
+    return wheels
+
+
+def numba_install_script(remote_dir: str, names) -> str:
+    """Instala os .whl enviados SEM internet (--no-index) e sem mexer no numpy (--no-deps)."""
+    files = " ".join(shlex.quote(posixpath.join(remote_dir, name)) for name in names)
+    base = f"python3 -m pip install --user --no-index --no-deps {files}"
+    return "\n".join([
+        f"{base} 2>&1 | tail -n 2",
+        'python3 -c "import numba" 2>/dev/null || '
+        f"{base} --break-system-packages 2>&1 | tail -n 2",
+        'python3 -c "import numba" 2>/dev/null || { echo SEM_NUMBA; exit 2; }',
+        f"rm -rf {shlex.quote(remote_dir)}",
+    ])
+
+
+def install_numba_offline(client, wheels, workdir: str, log, remote_dir="/tmp/fva_pacotes"):
+    """Envia os pacotes pelo SSH (sem internet no carro), instala e compila."""
+    sftp = client.open_sftp()
+    try:
+        try:
+            sftp.mkdir(remote_dir)
+        except OSError:
+            pass
+        for path in wheels:
+            log(f"📦 Enviando {path.name} ({path.stat().st_size/1e6:.0f} MB)...")
+            sftp.put(str(path), posixpath.join(remote_dir, path.name))
+    finally:
+        sftp.close()
+    command = "bash -lc " + shlex.quote(numba_install_script(remote_dir, [p.name for p in wheels]))
+    _, out, err = client.exec_command(command, timeout=600)
+    text = _output_text(out).strip()
+    if out.channel.recv_exit_status() != 0:
+        log("❌ Instalação no carro falhou: " + (text or _output_text(err).strip())[-300:])
+        return False
+    log("✅ Numba instalado no carro (sem internet).")
+    return prepare_numba(client, workdir, log)
 
 
 def _output_text(stream) -> str:
@@ -1415,6 +1596,9 @@ class RsyncGUI(tk.Tk):
         ttk.Button(send, text="Enviar arquivos", command=self.send_to_selected).pack(
             side="left", padx=4
         )
+        ttk.Button(
+            send, text="⚙ Numba (offline): instalar e compilar", command=self.setup_numba
+        ).pack(side="left", padx=4)
         # Envio incremental: so o que mudou desde o ultimo envio vai pelo Wi-Fi.
         # 1a vez (ou carro "pesado"): apaga a pasta do codigo no carro, menos logs/,
         # e envia so o codigo. Desmarca sozinho depois: os proximos sao incrementais.
@@ -1668,6 +1852,8 @@ class RsyncGUI(tk.Tk):
             ("imu", "IMU: guinada pelo giroscópio"),
             ("aruco", "Placas ArUco (ID 1 = PARE)"),
             ("path_memory", "Memória do traçado (sem pedalar)"),
+            ("max_speed", "Velocidade máxima (sem tetos de cautela)"),
+            ("one_worker", "Visão com 1 auxiliar (controle com 2 núcleos)"),
         )
         for index, (key, label) in enumerate(items):
             check = ttk.Checkbutton(checks, text=label, variable=self.mission_vars[key])
@@ -3340,6 +3526,83 @@ class RsyncGUI(tk.Tk):
         ).start()
 
     ########################################
+    def setup_numba(self):
+        """Instala o numba no carro (uma vez) e compila a deteccao de cones."""
+        targets = self.get_selected_devices()
+        if not targets:
+            # Fora do hotspot (notebook na internet): baixa para os carros ja anotados.
+            saved = sorted(NUMBA_CACHE.glob("carro_*.json")) if NUMBA_CACHE.is_dir() else []
+            if not saved:
+                messagebox.showinfo(
+                    "Nenhum carro",
+                    "Conecte-se primeiro ao hotspot do carro e clique de novo: a GUI anota o"
+                    " Python e o numpy dele para baixar o pacote certo.",
+                )
+                return
+            log = lambda text: self.ui(self.log_write, text)
+
+            def download_all():
+                for env_file in saved:
+                    env = json.loads(env_file.read_text())
+                    self.ui(self.log_write, "=" * 60)
+                    if numba_wheels(env):
+                        log(f"✅ {env_file.stem}: pacotes já baixados. Conecte ao hotspot e clique para instalar.")
+                    elif download_numba(env, log):
+                        log("👉 Agora conecte ao hotspot do carro e clique de novo para instalar.")
+
+            threading.Thread(target=download_all, daemon=True).start()
+            return
+        dest = (self.dest_entry.get().strip() or DEFAULT_DEST).rstrip("/")
+        log = lambda text: self.ui(self.log_write, text)
+
+        def work():
+            # Um botao so, em etapas (o hotspot do carro nao tem internet):
+            # 1) no hotspot: le o Python/numpy do carro e anota; 2) com internet
+            # no notebook: baixa os pacotes; 3) de volta ao hotspot: envia,
+            # instala sem internet e compila. Cada clique faz o que ja da.
+            NUMBA_CACHE.mkdir(parents=True, exist_ok=True)
+            for name, ip in targets:
+                self.ui(self.log_write, "=" * 60)
+                env_file = NUMBA_CACHE / f"carro_{name}.json"
+                client = None
+                try:
+                    client = self._connect_ssh(ip)
+                except Exception:  # noqa: BLE001 - provavelmente fora do hotspot
+                    client = None
+                try:
+                    if client is None:
+                        env = json.loads(env_file.read_text()) if env_file.exists() else None
+                        if env is None:
+                            log(f"⚙ {name.upper()} fora de alcance e ainda sem a configuração dele."
+                                " Conecte ao hotspot do carro e clique de novo.")
+                            continue
+                        if numba_wheels(env):
+                            log("✅ Pacotes já baixados. Conecte ao hotspot do carro e clique de novo para instalar.")
+                        elif download_numba(env, log):
+                            log("👉 Agora conecte ao hotspot do carro e clique de novo para instalar.")
+                        continue
+                    env = car_python_env(client)
+                    env_file.write_text(json.dumps(env))
+                    if env.get("numba"):
+                        log(f"⚙ {name.upper()}: numba {env['numba']} já instalado; compilando...")
+                        prepare_numba(client, dest, log)
+                        continue
+                    wheels = numba_wheels(env) or download_numba(env, log)
+                    if wheels:
+                        install_numba_offline(client, wheels, dest, log)
+                    elif numba_platforms(env) is not None:
+                        log(f"👉 Anotado o que o carro precisa (Python {env['py'][0]}.{env['py'][1:]},"
+                            f" {env['machine']}, numpy {env.get('numpy')}). Conecte o NOTEBOOK à internet"
+                            " e clique de novo para baixar; depois volte ao hotspot e clique para instalar.")
+                except Exception as error:  # noqa: BLE001
+                    log(f"❌ Erro em {name.upper()} ({ip}): {error}")
+                finally:
+                    if client:
+                        client.close()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    ########################################
     def send_to_all(self):
         # Mantido apenas por compatibilidade; usa somente o veículo ativo.
         self.send_to_selected()
@@ -3484,6 +3747,9 @@ class RsyncGUI(tk.Tk):
                         self._sftp_upload_file(sftp, path, remote_path)
 
                 self.ui(self.log_write, f"✅ Sucesso: {name.upper()} ({ip})")
+                # Codigo novo: compila a deteccao ja (sem esperar a 1a volta).
+                if any(os.path.isdir(p) for p in self.selected_files):
+                    prepare_numba(client, dest, log)
             except Exception as e:
                 all_ok = False
                 self.ui(self.log_write, f"❌ Erro em {name.upper()} ({ip}): {e}")

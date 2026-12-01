@@ -261,7 +261,10 @@ class ConeTests(unittest.TestCase):
         self.assertFalse(follower.last_state['active'])
 
     def test_cone_mode_keeps_curve_speed_during_hold(self):
-        settings = mission.follower_config({'velocity_reference': 1.5, 'speed_filter_s': 0}, 'cones', None)
+        # Hold antigo por quadros (loss_policy 'quadros'); o padrao dos cones
+        # desde 01/12 segue pela distancia (tests/test_caminho_comprometido.py).
+        settings = mission.follower_config({'velocity_reference': 1.5, 'speed_filter_s': 0,
+                                            'loss_policy': 'quadros'}, 'cones', None)
         follower = RealStanleyFollower(settings)
         car = fake_car()
         curvature = .8

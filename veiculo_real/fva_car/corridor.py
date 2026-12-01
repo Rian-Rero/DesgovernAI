@@ -189,6 +189,16 @@ class CorridorEstimate:
     near_uncertain: bool = False   # eixo incerto (sigma e > near_sigma_e): mirar longe
     learned_width_m: float = math.nan  # largura aprendida nesta corrida (nan: ainda nao medida)
     remembered_state: str | None = None  # origem da trajetoria em MEMORIA
+    # Caminho a frente ainda coberto por cones vistos (m, do eixo dianteiro): o
+    # cone aceito mais distante menos o andado sem cones. O seguidor limita a
+    # velocidade para conseguir parar dentro dele (caminho conhecido).
+    known_m: float = math.nan
+    # Desvio lateral do centro a check_distance_m, dada a largura (m).
+    path_sigma_m: float = math.nan
+    # Erros quando so a incerteza lateral a frente passou de max_sigma_lateral
+    # (eixo e rumo ainda bons): a trajetoria existe, so e menos certa. Antes
+    # virava "perda" e o carro desligava o controle (ensaio de 26/11, 20:41).
+    uncertain_errors: tuple | None = None
 
     @property
     def reference_state(self):
@@ -208,6 +218,8 @@ class CorridorEstimate:
                 'learned_width_m': r(self.learned_width_m),
                 'used': list(self.used), 'rejected': int(self.rejected),
                 'blind_m': r(self.blind_m), 'speed_factor': self.speed_factor, 'slow': bool(self.slow),
+                'known_m': r(self.known_m), 'path_sigma_m': r(self.path_sigma_m, 4),
+                'uncertain': self.uncertain_errors is not None,
                 'near_uncertain': bool(self.near_uncertain),
                 'reason': self.reason}
 
@@ -354,6 +366,7 @@ class CorridorEstimator:
         self.last_update_time = None
         self.last_visual_estimate = None
         self.blind_m = 0.
+        self.reach_m = math.nan  # cone aceito mais distante no ultimo quadro com cones (m de caminho)
         self.bad_frames = 0
         self.used_center = 0
         self.band_rejected = 0  # cones tirados pela faixa no ultimo quadro (ja somados em rejected)
@@ -608,6 +621,9 @@ class CorridorEstimator:
         left_used = int(np.sum(keep & (sides > 0)))
         right_used = int(np.sum(keep & (sides < 0)))
         self.used_center = int(np.sum(keep & (sides == 0)))
+        if np.any(keep) and self.x is not None:
+            _, along_kept, _, _ = offsets(points[keep], self.x, max_curvature=cfg.max_curvature)
+            self.reach_m = float(np.max(along_kept))
         return left_used, right_used, len(points) - left_used - right_used - self.used_center
 
     # ------------------------------------------------------------------ passo
@@ -680,12 +696,19 @@ class CorridorEstimator:
         # observacao e o teto por incerteza do eixo durante a propagacao.
         slow_path = remembered.slow if remembered is not None else (
             lateral_sigma > cfg.slow_sigma_lateral or width_guessed)
+        # Incerto so pela incerteza lateral a frente: a trajetoria continua utilizavel.
+        usable = (not valid and state not in ('PERDIDO',) and (state != 'MEMORIA' or remembered is not None)
+                  and sigma[E] <= cfg.max_sigma_e and sigma[PSI] <= cfg.max_sigma_psi)
+        uncertain_errors = (float(self.x[E]), float(self.x[PSI]), float(self.x[KAPPA])) if usable else None
+        known = max(0., self.reach_m - self.blind_m) if math.isfinite(self.reach_m) else math.nan
         estimate = CorridorEstimate(valid, state, errors, float(self.x[WIDTH]), sigma, (used_left, used_right),
                                     rejected, self.blind_m, reason, tuple(float(v) for v in self.x),
                                     slow=valid and (slow_path or sigma[E] > cfg.slow_sigma_e),
                                     near_uncertain=valid and sigma[E] > cfg.near_sigma_e,
                                     learned_width_m=math.nan if self.learned_width is None else self.learned_width,
-                                    remembered_state=remembered.state if remembered is not None else None)
+                                    remembered_state=remembered.state if remembered is not None else None,
+                                    known_m=known, path_sigma_m=float(lateral_sigma),
+                                    uncertain_errors=uncertain_errors)
         if state != 'MEMORIA':
             self.last_visual_estimate = estimate if valid else None
         if state == 'PERDIDO':

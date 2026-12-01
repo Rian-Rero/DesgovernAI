@@ -226,4 +226,29 @@ def core_layout(config, count=None):
         return None, None
     if layout is True:
         layout = {}
-    return list(layout.get("control", (0, 1))), list(layout.get("vision", (2, 3)))
+    control = layout.get("control")
+    if control is None:
+        # Com 2+ auxiliares da visao o controle fica so no nucleo 0 e o 1 vai
+        # para um auxiliar (worker_core_layout); o laco de controle e um
+        # processo Python (GIL): usa ~1 nucleo.
+        control = (0,) if int(config.get("vision_workers", 0) or 0) >= 2 else (0, 1)
+    return list(control), list(layout.get("vision", (2, 3)))
+
+
+def worker_core_layout(config, count=None):
+    """Nucleos de cada auxiliar da visao ([[...], ...]) ou None (os da visao).
+
+    Padrao: o 1o auxiliar divide os nucleos da visao com o processo de visao
+    (etapa com estado, ~1/3 do tempo do quadro); os demais vao para os nucleos
+    que sobram (no Pi 4 com 2 auxiliares: o 1). cpu_cores["workers"] fixa."""
+    workers = int(config.get("vision_workers", 0) or 0)
+    control, vision = core_layout(config, count)
+    if not workers or control is None:
+        return None
+    layout = config.get("cpu_cores", True)
+    explicit = layout.get("workers") if isinstance(layout, dict) else None
+    if explicit:
+        return [list(explicit[min(k, len(explicit) - 1)]) for k in range(workers)]
+    count = os.cpu_count() if count is None else count
+    spare = [core for core in range(count) if core not in control and core not in vision]
+    return [list(vision) if k == 0 or not spare else [spare[(k - 1) % len(spare)]] for k in range(workers)]

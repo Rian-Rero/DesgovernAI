@@ -13,6 +13,21 @@ import time
 import cv2
 import numpy as np
 
+try:  # contact/_apexes compilados (numba); sem ele, o caminho numpy abaixo.
+    # Sempre pelo nome tools.cone_kernels: um so modulo (e um so cache) para o
+    # aquecimento (warm_up, chamado no RealConeDetector) e para a deteccao.
+    from tools.cone_kernels import (KERNELS, REASONS as KERNEL_REASONS, apexes_kernel, contact_kernel,
+                                    warm_up as kernels_warm_up)
+except ImportError:
+    try:  # ferramentas que importam cone_path sem o pacote tools
+        from cone_kernels import (KERNELS, REASONS as KERNEL_REASONS, apexes_kernel, contact_kernel,
+                                  warm_up as kernels_warm_up)
+    except ImportError:
+        KERNELS = None
+
+        def kernels_warm_up():
+            return False
+
 if __package__:
     from .cone_tracking import ConeTracker, FloorMotion, ego_transform, transform_points
     from .cone_geometry import image_homography, metric_corridor, normals, project_curve, virtual_boundary
@@ -652,6 +667,23 @@ class ConePathDetector:
                 return None
             return x+float(np.mean(foot)), float(y+h-1)
 
+        partial_cones, checking = bool(settings.partial_cones), bool(size_check)
+
+        def contact_label(lab, label, x0, y0, w0, h0, left0, top0):
+            """contact() de lab[y0:y0+h0, x0:x0+w0] == label, com (left0, top0) o
+            canto (0, 0) de lab na imagem: compilado quando ha numba."""
+            if not KERNELS:
+                return contact(lab[y0:y0+h0, x0:x0+w0] == label, left0 + x0, top0 + y0)
+            code, bx, by = contact_kernel(lab, label, x0, y0, w0, h0, left0, top0, height, width, roi,
+                                          px_rows, min_rows, partial_cones, checking, cone_h, cone_w,
+                                          PARTIAL_BASE_FRACTION, SIZE_FOOT_MAX, SIZE_FOOT_MIN,
+                                          SIZE_HEIGHT_MIN, SIZE_HEIGHT_MAX)
+            if code == 0:
+                return bx, by
+            if KERNEL_REASONS[code]:
+                reason[0] = reason[0] or KERNEL_REASONS[code]
+            return None
+
         # Filtro vetorizado antes do laco em Python: a maioria das componentes
         # e ruido (centenas de "pequeno" por ensaio) e nao chega a contact().
         blobs = component_stats[1:]
@@ -669,12 +701,14 @@ class ConePathDetector:
                     stats[key] = stats.get(key, 0) + total
         for label in (np.flatnonzero(~(small | cut | tiny)) + 1).tolist():
             x, y, w, h, area = component_stats[label].tolist()
-            component = labels[y:y+h, x:x+w] == label
+            reason[0] = None
+            base = contact_label(labels, label, x, y, w, h, ox, oy)
+            first_reason = reason[0]
+            # Mascara da mancha so quando a separacao ou a peca de baixo a usam.
+            component = (labels[y:y+h, x:x+w] == label
+                         if base is None or (split and w > 12 and h > 12) else None)
             x, y = x+ox, y+oy
             local_min = expected(y+h-1)[1]
-            reason[0] = None
-            base = contact(component, x, y)
-            first_reason = reason[0]
             if base is None:
                 # Uma sobreposicao pode unir um cone inteiro a outro cortado na
                 # lateral. Tenta somente o cone inferior, cuja base e observada.
@@ -685,7 +719,8 @@ class ConePathDetector:
                     n, pieces, piece_stats, _ = cv2.connectedComponentsWithStats(lower.astype(np.uint8), 8)
                     candidates = []
                     for piece in range(1, n):
-                        candidate = contact(pieces == piece, x, y+cut)
+                        left_, top_, wide_, tall_, _ = piece_stats[piece].tolist()
+                        candidate = contact_label(pieces, piece, left_, top_, wide_, tall_, x, y+cut)
                         if candidate is not None and candidate[1] == y+h-1:
                             candidates.append(candidate)
                     if candidates:
@@ -695,7 +730,8 @@ class ConePathDetector:
             # Separar nucleos custa 8 erosoes + componentes: so quando o blob nao
             # forma um cone (sem base) ou e largo demais para um so (cones lado a
             # lado). Antes rodava em todo blob > 12 px: 67% do tempo no ensaio real.
-            if split and w > 12 and h > 12 and (base is None or w > 1.1*h or _apexes(component) >= 2):
+            if split and w > 12 and h > 12 and (base is None or w > 1.1*h
+                                                 or (apexes_kernel(component) if KERNELS else _apexes(component)) >= 2):
                 # Separa os nucleos de cones que se tocam. Cada nucleo e
                 # restaurado separadamente e limitado a cor realmente observada.
                 # A dilatacao conjunta voltaria a fundir os cones.

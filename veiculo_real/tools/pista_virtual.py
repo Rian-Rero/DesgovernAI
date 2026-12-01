@@ -39,7 +39,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from fva_car.cones import CONE_RECOVERY_SPEED, ConeObservation  # noqa: E402
+from fva_car.cones import CONE_RECOVERY_SPEED, ConeObservation, corridor_fields  # noqa: E402
 from fva_car.corridor import CorridorEstimator, CorridorSettings, STATES  # noqa: E402
 from fva_car.lateral import GroundCalibration, LineObservation, RealStanleyFollower  # noqa: E402
 from fva_car.odometry import PoseHistory  # noqa: E402
@@ -303,9 +303,12 @@ class SimCar:
 
 class SimCamera:
     def __init__(self, calibration, rng, pixel_sigma=1.5, pitch_sigma=3., miss=.08, far_miss=.25,
-                 false_rate=.05, max_range=3., row_bias=0., column_bias=0.):
+                 false_rate=.05, max_range=3., row_bias=0., column_bias=0., blackout=None):
         """row_bias / column_bias: erro FIXO da calibracao, px (camera real deslocada
-        em relacao a homografia: + linha = cones parecem mais perto; + coluna = a direita)."""
+        em relacao a homografia: + linha = cones parecem mais perto; + coluna = a direita).
+        blackout: (periodo s, duracao s): nenhum cone por `duracao` a cada `periodo`
+        (reflexo, cones fora da imagem numa curva fechada), alem das faltas por cone."""
+        self.blackout = None if not blackout else (float(blackout[0]), float(blackout[1]))
         self.bias = np.array([column_bias, row_bias], float)
         self.H = np.asarray(calibration.homography, float)
         self.Hinv = np.linalg.inv(self.H)
@@ -342,6 +345,8 @@ class SimCamera:
 
     def observe(self, car, track):
         """Cones (esquerda, direita) no referencial do eixo dianteiro, como o detector entrega."""
+        if self.blackout and car.t > 1. and (car.t - 1.) % self.blackout[0] < self.blackout[1]:
+            return np.empty((0, 2)), np.empty((0, 2))
         c, s = math.cos(car.th), math.sin(car.th)
         front = car.front
         pitch = self.rng.normal(0., self.pitch_sigma)
@@ -423,7 +428,7 @@ def run(track, config, corridor=None, seed=0, fps=15., latency=(.12, .18), durat
         from fva_car.cones import SideTracker, handle_side_flip
         sides = SideTracker()
     flips = 0
-    follower = RealStanleyFollower(vehicle_main.follower_config(config, 'cones', corridor))
+    follower = RealStanleyFollower(vehicle_main.follower_config(config, 'line' if line else 'cones', corridor))
     run.last_follower = follower  # trim aprendido (corridas seguidas)
     poses = PoseHistory()
     if config.get('exact_compensation', True):
@@ -479,9 +484,12 @@ def run(track, config, corridor=None, seed=0, fps=15., latency=(.12, .18), durat
                           path_dkappa=float(estimate.state_vector[3]) if estimate.valid else math.nan,
                           speed_limit=(CONE_RECOVERY_SPEED if estimate.valid and estimate.slow
                                        else settings.one_border_speed if one_border else math.inf))
+            if not estimate.valid and estimate.uncertain_errors is not None:
+                fields['path_dkappa'] = float(estimate.state_vector[3])
             pending.append((ready, ConeObservation(now, errors=estimate.errors, reason=estimate.reason,
                                                    corridor_width_m=estimate.width_m if estimate.valid else math.nan,
-                                                   **fields)))
+                                                   lateral_sigma_m=float(estimate.sigma[0]) if estimate.valid and not line else math.nan,
+                                                   **fields, **corridor_fields(estimate))))
             next_capture = now + rng.normal(1./fps, .006)
         while pending and pending[0][0] <= now:
             observation = pending.pop(0)[1]

@@ -239,7 +239,8 @@ def slim_prepared(prepared):
     return dict(prepared, found=found)
 
 
-def _detector_worker(connection, stop, mode, calibration_file, detector_kwargs, work_frames, cpu_cores=None):
+def _detector_worker(connection, stop, mode, calibration_file, detector_kwargs, work_frames, cpu_cores=None,
+                     markers=False):
     """Processo auxiliar: so a etapa SEM estado (RealConeDetector.prepare).
 
     Recebe (vaga, numero, calibracao suspeita) e devolve ("ok", numero,
@@ -279,7 +280,9 @@ def _detector_worker(connection, stop, mode, calibration_file, detector_kwargs, 
                 continue
             try:
                 detector.detector.calibration_suspect = bool(suspect)
-                prepared = slim_prepared(detector.prepare(frame, markers=False))
+                if markers:  # busca ArUco pelo numero global do quadro (varios auxiliares)
+                    detector.aruco_frames = number - 1
+                prepared = slim_prepared(detector.prepare(frame, markers=markers))
                 reply = (("ok", number, prepared) if work_frames.unchanged(slot, number)
                          else ("lost", number, None))
             except Exception as error:  # noqa: BLE001 - vira falha de visao no processo de visao
@@ -452,10 +455,11 @@ class VisionProcess:
     Iniciar antes dos motores: start() espera a camera abrir e falha cedo.
     """
     def __init__(self, vision_data, mode, calibration_file, detector_kwargs=None,
-                 camera_settings=None, poses=None, start_timeout=30., camera_factory=None, cpu_cores=None,
-                 workers=0):
+                 camera_settings=None, poses=None, start_timeout=90., camera_factory=None, cpu_cores=None,
+                 workers=0, worker_cores=None):
         """camera_factory: funcao de modulo (picklavel) que cria a camera; padrao Camera.
-        workers: processos auxiliares para a etapa sem estado dos cones (pipeline); 0: sequencial."""
+        workers: processos auxiliares para a etapa sem estado dos cones (pipeline); 0: sequencial.
+        worker_cores: nucleos de cada auxiliar ([[...], ...]); None: os da visao."""
         context = multiprocessing.get_context("spawn")
         self.vision_data = vision_data
         self.start_timeout = float(start_timeout)
@@ -477,7 +481,13 @@ class VisionProcess:
                 self.workers.append(context.Process(
                     target=_detector_worker, name=f"visao-aux{index + 1}",
                     args=(theirs, self._stop, mode, str(calibration_file), dict(detector_kwargs or {}),
-                          self.work_frames, cores), daemon=True))
+                          self.work_frames,
+                          list(worker_cores[index]) if worker_cores and index < len(worker_cores) else cores,
+                          # Com 2+ auxiliares a etapa da imagem sobra e o ArUco (~1/3 da
+                          # etapa com estado) passa para eles: o processo de visao, que
+                          # passa a limitar os quadros, fica mais leve.
+                          int(workers) >= 2),
+                    daemon=True))
                 child_ends.append(ours)
                 self._worker_ends.append(theirs)
         self.process = context.Process(

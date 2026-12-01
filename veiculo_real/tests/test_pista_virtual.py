@@ -86,8 +86,11 @@ class DecoyTests(unittest.TestCase):
                 track = pv.build_track(pv.TRACKS['grampo'], 1.8, None, .5, rng=np.random.default_rng(100 + seed))
                 # Sem tracado de curva: o erro e medido ao CENTRO, e o tracado desloca de proposito.
                 # Sem memoria do tracado: ela atrasa a correcao de salto, e o teste mede a faixa.
+                # Perda por quadros (a antiga): o teste mede a FAIXA, e o cenario e
+                # caotico. Com 16 sementes as duas politicas de perda empatam
+                # (13/16 voltas, ~9,7 cm; 01/12); com 8, a ordem das sementes decide.
                 config = pv.base_config({'velocity_reference': 1.0, 'racing_line_m': 0., 'racing_mode': 'antigo',
-                                         'path_memory_s': 0.,
+                                         'path_memory_s': 0., 'loss_policy': 'quadros',
                                          'cone_estimator': {'band_m': band, 'band_growth': .1}})
                 runs.append(pv.run(track, config, seed=seed, decoys=15))
             results[band] = runs

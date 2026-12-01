@@ -684,6 +684,9 @@ MAX_EXACT_COMPENSATION = .5
 MAX_HEADING_JUMP = .3  # rad
 MAX_LATERAL_JUMP = .08  # m
 MAX_REJECTED_FRAMES = 3
+# O que limitou a vref em cada passo (car.csv: speed_limit_code = indice).
+SPEED_REASONS = ('referencia', 'curva', 'previa', 'caminho_conhecido', 'incerteza', 'teto_visao',
+                 'fator_estado', 'perda', 'latencia', 'externo', 'seguranca', 'rampa', 'parado')
 # Marcha a re medida so bloqueia apos este numero de passos seguidos com v < -0,05:
 # um pico isolado do encoder (visto em ensaio: -0,43 m/s parado) nao desliga o Stanley.
 REVERSE_CONFIRM_STEPS = 3
@@ -734,6 +737,48 @@ class RealStanleyFollower:
         # deu 96% das voltas e 0,15 s 92%, contra 100% sem: desligado (0).
         self.limit_debounce = nonnegative('speed_limit_debounce_s', 0.)
         self.limit_history = deque(maxlen=64)  # (horario da foto, teto)
+        # Politica de velocidade. 'distancia' (padrao desde 01/12): a perda de
+        # quadros nao reduz a velocidade; o carro segue o caminho ja calculado
+        # (levado pela odometria) e a vref so e limitada para conseguir PARAR
+        # dentro do caminho ja visto (known_path_*) e pela incerteza lateral a
+        # frente (uncertainty_*), no lugar dos tetos fixos (uma borda 0,9,
+        # recuperacao 0,35), dos fatores por estado (x0,8...) e da rampa por
+        # quadros perdidos. Ensaios de 26/11 a noite: o carro nunca chegou a vref
+        # pedida; o fator de "so a borda de fora" limitava 38% do tempo e 3 de 5
+        # perdas desligavam o controle (direcao 0) por 0,25 s. 'antigo': A/B.
+        # Padrao aqui 'antigo' (linha amarela); main.follower_config poe 'distancia' nos cones.
+        self.speed_policy = self.settings.get('speed_policy', 'antigo')
+        if self.speed_policy not in ('distancia', 'antigo'):
+            raise ValueError("speed_policy deve ser 'distancia' ou 'antigo'.")
+        # Perda de quadros, separada da velocidade: 'distancia' segue o caminho ja
+        # visto (odometria) enquanto ele cobrir o carro, sem rampa por quadros e
+        # sem zerar a direcao; 'quadros' e o hold antigo (loss_frames/tolerance).
+        self.loss_policy = self.settings.get('loss_policy',
+                                             'distancia' if self.speed_policy == 'distancia' else 'quadros')
+        if self.loss_policy not in ('distancia', 'quadros'):
+            raise ValueError("loss_policy deve ser 'distancia' ou 'quadros'.")
+        self.known_deceleration = positive('known_path_deceleration', .8)   # m/s2 rolando (medido 0,9-2)
+        self.known_margin = nonnegative('known_path_margin_m', .3)         # sobra no fim do caminho visto
+        self.known_reaction = nonnegative('known_path_reaction_s', .2)
+        self.known_default = positive('known_path_default_m', 2.)          # sem a medida do estimador
+        self.sigma_fast = positive('uncertainty_sigma_fast_m', .08)        # ate aqui: velocidade cheia
+        self.sigma_slow = positive('uncertainty_sigma_slow_m', .25)        # daqui: fator minimo
+        self.uncertain_factor = positive('uncertainty_min_factor', .4)
+        self.uncertain_min_speed = nonnegative('uncertainty_min_speed', .5)  # abaixo o motor trava e destrava
+        self.slow_sigma = positive('uncertainty_slow_sigma_m', .18)        # estimador pediu cautela (slow)
+        self.hold_max = positive('path_hold_max_s', 1.5)                   # teto de seguranca sem imagem
+        # Seguir a trajetoria so "incerta" piorou a pista virtual (+1,4-2 cm, mais
+        # toques); com a perda pela distancia, um quadro incerto ja segue o caminho visto.
+        self.use_uncertain_path = bool(self.settings.get('use_uncertain_path', False))
+        # Quadro cuja curvatura difere desta (1/m) da do caminho ja visto e um salto
+        # (pista virtual, curva fechada: o estimador reiniciou num corredor errado,
+        # kappa -0,65 -> +0,36, e o carro saiu da pista). Na politica 'distancia'
+        # o salto e descartado enquanto ainda houver caminho visto a frente.
+        self.max_curvature_jump = positive('max_curvature_jump', .7)
+        self.trust_seen_path = bool(self.settings.get('trust_seen_path', True))
+        # Na curva vista por uma borda so (SO_EXTERNA/SO_INTERNA), mantem o fator
+        # de velocidade do estado: mais devagar, a camera segue vendo a curva.
+        self.curve_state_factor = bool(self.settings.get('curve_state_factor', False))
         if not isinstance(self.loss_speed_ramp, (bool, np.bool_)):
             raise ValueError('loss_speed_ramp deve ser True ou False.')
         # Saltos maiores que estes, entre quadros proximos, sao descartados.
@@ -920,6 +965,11 @@ class RealStanleyFollower:
         self.lost_frames = 0
         self.missed_frames = 0  # quadros sem deteccao alguma (sem contar descartes)
         self.search_direction = None
+        self.committed = None        # (erros, dkappa, instante, caminho conhecido em m) do ultimo quadro bom
+        self.hold_travel = 0.        # andado na perda sem odometria
+        self.known_now = math.nan    # caminho conhecido a frente agora (m)
+        self.speed_reason = 'parado'
+        self.soft_path = False       # quadro so "incerto" em uso
         if restart_steering:
             self.distance_since_start = 0.
 
@@ -983,6 +1033,132 @@ class RealStanleyFollower:
     def steer_trim(self):
         """Centro da direcao em uso (rad, geometrico): fixo + aprendido."""
         return self.trim_base + self.centering
+
+    def _known_speed(self, remaining):
+        """Maior velocidade que ainda para (rolando) dentro do caminho ja visto:
+        v*reacao + v^2/(2a) <= restante - margem."""
+        room = remaining - self.known_margin
+        if room <= 0.:
+            return 0.
+        a, reaction = self.known_deceleration, self.known_reaction
+        return a*(-reaction + math.sqrt(reaction*reaction + 2.*room/a))
+
+    def _uncertainty_speed(self, observation, soft):
+        """Velocidade pela incerteza lateral do centro a frente (no lugar dos tetos fixos)."""
+        sigma = getattr(observation, 'path_sigma_m', math.nan)
+        sigma = float(sigma) if isinstance(sigma, (int, float, np.number)) else math.nan
+        if getattr(observation, 'path_slow', False) or soft:
+            # O estimador pediu cautela (caminho a frente incerto, largura so
+            # pelo palpite): velocidade ABSOLUTA, nao fracao da vref pedida (com
+            # 3 m/s pedidos uma fracao ainda dava ~1,2 m/s no trecho incerto e o
+            # estimador reiniciava no corredor errado em curva fechada).
+            return min(self.reference, self.uncertain_min_speed)
+        if not math.isfinite(sigma):
+            return math.inf
+        span = max(self.sigma_slow - self.sigma_fast, 1e-6)
+        factor = float(np.clip((self.sigma_slow - sigma)/span, self.uncertain_factor, 1.))
+        if factor >= 1.:
+            return math.inf
+        return min(self.reference, max(self.uncertain_min_speed, factor*self.reference))
+
+    def _govern_speed(self, errors, lateral, speed_curvature, observation, car, holding, lost_frames,
+                      lost_for, age, speed_limit, soft):
+        """(velocidade, motivo, teto duro): o menor dos limites deste passo.
+
+        Juntos aqui para o log dizer o que segurou o carro (speed_limit_code)."""
+        candidates = [(float(self.reference), 'referencia')]
+        candidates.append((curve_speed(self.reference, speed_curvature, lateral, min_speed=self.min_speed,
+                                       lateral_accel=self.lateral_accel), 'curva'))
+        self.preview = None
+        if self.preview_distance > 0 and math.isfinite(self.path_dkappa):
+            # Curva vista a frente: reduz agora, enquanto ainda da para rolar ate ela.
+            self.preview = preview_speed(
+                errors, self.path_dkappa, self.reference, self.preview_distance,
+                lateral_accel=self.lateral_accel, deceleration=self.coast_deceleration,
+                reaction=self.preview_reaction, speed=car.v, min_speed=self.min_speed,
+                max_curvature=self.max_curvature, sight_curvature=self.sight_curvature)
+            candidates.append((self.preview[0], 'previa'))
+        current = lambda: min(value for value, _ in candidates)
+        self.hold_speed_factor = 1.
+        hard = [(self.safe_speed, 'seguranca'), (self.external_speed_limit, 'externo')]
+        if self.speed_policy == 'antigo':
+            if holding and self.loss_policy == 'distancia':
+                # Perda pela distancia com os tetos antigos: so precisa parar
+                # dentro do caminho ja visto (sem rampa por quadros).
+                known = self.known_now if math.isfinite(self.known_now) else self.known_default
+                candidates.append((self._known_speed(known), 'caminho_conhecido'))
+            elif holding and self.loss_speed_ramp:
+                # Fracao consumida da tolerancia (quadros ou tempo, o que vier antes).
+                grace = min(self.loss_ramp_grace, .9*self.loss_tolerance)
+                progress = max((lost_frames - 1)/max(self.loss_frames - 1, 1),
+                               (lost_for - grace)/(self.loss_tolerance - grace) if self.loss_tolerance > 0 else 1.)
+                progress = float(np.clip(progress, 0., 1.))
+                base = current()
+                ramped = max(min(self.min_speed, base), (1.-progress)*base + progress*self.min_speed)
+                self.hold_speed_factor = ramped/base if base > 0 else 1.
+                candidates.append((ramped, 'perda'))
+            if self.line_speed_factor < 1.:
+                # Uma borda so ou memoria: menos certeza, menos velocidade.
+                base = current()
+                candidates.append((max(min(self.min_speed, base), base*self.line_speed_factor), 'fator_estado'))
+            hard += [(speed_limit, 'teto_visao'), (self.line_speed_limit, 'teto_visao')]
+        else:
+            known = self.known_now if math.isfinite(self.known_now) else self.known_default
+            candidates.append((self._known_speed(known), 'caminho_conhecido'))
+            if self.curve_state_factor and self.one_border_curve and self.line_speed_factor < 1.:
+                base = current()
+                candidates.append((max(min(self.min_speed, base), base*self.line_speed_factor), 'fator_estado'))
+            if not holding:
+                candidates.append((self._uncertainty_speed(observation, soft), 'incerteza'))
+        if self.latency_budget > 0 and math.isfinite(age) and age > 0:
+            # Idade media da imagem (o mesmo quadro serve varios passos).
+            self.age_average = (age if self.age_average is None
+                                else self.age_average + .05*(age - self.age_average))
+            candidates.append((max(self.min_speed, self.latency_budget/max(self.age_average, .05)), 'latencia'))
+        candidates += hard
+        value, reason = min(candidates, key=lambda item: item[0])
+        return float(value), reason, float(min(limit for limit, _ in hard))
+
+    def _committed_remaining(self, now):
+        """Caminho ja visto que ainda resta a frente (m); 0 sem caminho/historico."""
+        if self.committed is None or self.odometry is None:
+            return 0.
+        try:
+            motion = self.odometry.delta(self.committed[2], now)
+        except Exception:  # noqa: BLE001
+            return 0.
+        if motion is None or not np.all(np.isfinite(motion)):
+            return 0.
+        return self.committed[3] - math.hypot(float(motion[0]), float(motion[1]))
+
+    def _hold_committed(self, car, now):
+        """(erros agora, caminho conhecido restante) levando o ultimo caminho bom
+        pelo movimento REAL desde ele (historico de poses); sem historico, pelo
+        modelo passo a passo (como o hold antigo)."""
+        if self.committed is None:
+            return None
+        errors, dkappa, start, known = self.committed
+        motion = None
+        if self.odometry is not None:
+            try:
+                motion = self.odometry.delta(start, now)
+            except Exception:  # noqa: BLE001 - historico incompleto: usa o modelo
+                motion = None
+        if motion is None or not np.all(np.isfinite(motion)):
+            self.hold_travel += abs(float(car.v))*float(car.dt)
+            return self._predict_line(self.line_memory, car), known - self.hold_travel
+        dx, dy, dth = (float(v) for v in motion)
+        travelled = math.hypot(dx, dy)
+        wheelbase = self.controller.wheelbase  # pose no eixo traseiro -> eixo dianteiro
+        dx += wheelbase*(math.cos(dth) - 1)
+        dy += wheelbase*math.sin(dth)
+        try:
+            from .corridor import move_states
+        except ImportError:  # modulo carregado fora do pacote (alguns testes)
+            from corridor import move_states
+        moved = move_states([*errors, dkappa if math.isfinite(dkappa) else 0., 1.], dx, dy, dth,
+                            self.max_curvature)[0]
+        return (float(moved[0]), float(moved[1]), float(moved[2])), known - travelled
 
     def _debounced_limit(self, limit, stamp):
         """Maior teto das fotos dos ultimos limit_debounce s: um teto mais baixo
@@ -1225,6 +1401,18 @@ class RealStanleyFollower:
         reverse_gear = getattr(gear, 'value', gear) in ('reverse', -1)
         reverse_requested = (getattr(car, 'sel_tracao', 1) == 0
                              and getattr(car, 'rc_acelerador', 0.) < 0)
+        soft = False
+        if (errors is None and self.loss_policy == 'distancia' and self.use_uncertain_path and observation is not None
+                and math.isfinite(age) and 0 <= age <= self.timeout):
+            try:
+                candidate = np.asarray(getattr(observation, 'uncertain_errors', None), dtype=float)
+                if candidate.shape == (3,) and np.all(np.isfinite(candidate)):
+                    # So a incerteza lateral a frente passou do limite: a trajetoria
+                    # existe. Segue com ela (a incerteza limita a velocidade).
+                    errors, soft = tuple(float(x) for x in candidate), True
+            except (TypeError, ValueError):
+                pass
+        self.soft_path = soft
         line_seen = errors is not None
         speed_limit = self._debounced_limit(getattr(observation, 'speed_limit', math.inf),
                                             getattr(observation, 'timestamp', None))
@@ -1242,7 +1430,7 @@ class RealStanleyFollower:
             # Reencontrando a faixa apos quadros sem deteccao (busca), a previsao
             # ja nao e referencia confiavel: aceita a faixa que voltar.
             jump = (self.missed_frames == 0 and 0. <= elapsed <= self.loss_tolerance
-                    and speed_limit <= self.line_speed_limit)
+                    and (speed_limit <= self.line_speed_limit or self.loss_policy == 'distancia'))
             if jump:
                 expected = self._predict_line(self.line_memory, car, elapsed)
                 measured = errors[:2]
@@ -1253,9 +1441,14 @@ class RealStanleyFollower:
                 sigma = getattr(observation, 'lateral_sigma_m', math.nan)
                 allowed = self.max_lateral_jump + (3.*sigma if math.isfinite(sigma) else 0.)
                 jump = (abs(measured[0] - expected[0]) > allowed
-                        or abs(measured[1] - expected[1]) > self.max_heading_jump)
+                        or abs(measured[1] - expected[1]) > self.max_heading_jump
+                        or (self.loss_policy == 'distancia'
+                            and abs(errors[2] - expected[2]) > self.max_curvature_jump))
             self.rejected_frames = self.rejected_frames + 1 if jump else 0
-            self.frame_rejected = jump and self.rejected_frames <= MAX_REJECTED_FRAMES
+            # Politica 'distancia': confia no caminho ja visto ate ele acabar.
+            trusted = (self.loss_policy == 'distancia' and self.trust_seen_path
+                       and self._committed_remaining(float(now)) > self.known_margin)
+            self.frame_rejected = jump and (self.rejected_frames <= MAX_REJECTED_FRAMES or trusted)
         outlier = line_seen and self.frame_rejected
         if outlier:
             line_seen, errors = False, None
@@ -1296,6 +1489,25 @@ class RealStanleyFollower:
             self.path_dkappa = (float(dkappa) if isinstance(dkappa, (int, float, np.number))
                                 and math.isfinite(dkappa) else math.nan)
             self.search_direction = None
+            known = getattr(observation, 'path_known_m', math.nan)
+            known = float(known) if isinstance(known, (int, float, np.number)) and math.isfinite(known) \
+                else self.known_default
+            # Caminho visto a partir do eixo NA FOTO; descontado o andado ate agora.
+            speed_now = abs(float(car.v)) if finite_sample else 0.
+            self.known_now = max(0., known - speed_now*compensated)
+            self.committed = (errors, self.path_dkappa, float(now), self.known_now)
+            self.hold_travel = 0.
+        elif (self.line_memory is not None and finite_sample and self.loss_policy == 'distancia'
+                and isinstance(now, (int, float, np.number)) and math.isfinite(now)):
+            # Perda: segue o caminho ja calculado enquanto ele cobrir o carro; a
+            # velocidade e limitada pelo que resta dele (_govern_speed), nao pelos
+            # quadros perdidos.
+            lost_for = float(now) - self.line_seen_at
+            held = self._hold_committed(car, float(now)) if 0 <= lost_for <= self.hold_max else None
+            if held is not None and held[1] > 0.:
+                errors, self.known_now = held
+                self.line_memory = errors
+                holding = True
         elif (self.line_memory is not None and finite_sample
                 and isinstance(now, (int, float, np.number)) and math.isfinite(now)):
             lost_for = float(now) - self.line_seen_at
@@ -1336,39 +1548,12 @@ class RealStanleyFollower:
                 searched = math.tan(abs(self.controller.steer) + abs(search)) / self.controller.wheelbase
                 speed_curvature = math.copysign(max(abs(speed_curvature), min(searched, self.max_curvature)),
                                                 search)
-            speed_raw = curve_speed(self.reference, speed_curvature, lateral,
-                                    min_speed=self.min_speed, lateral_accel=self.lateral_accel)
-            self.preview = None
-            if self.preview_distance > 0 and math.isfinite(self.path_dkappa):
-                # Curva vista a frente: reduz agora, enquanto ainda da para rolar ate ela.
-                self.preview = preview_speed(
-                    errors, self.path_dkappa, self.reference, self.preview_distance,
-                    lateral_accel=self.lateral_accel, deceleration=self.coast_deceleration,
-                    reaction=self.preview_reaction, speed=car.v, min_speed=self.min_speed,
-                    max_curvature=self.max_curvature, sight_curvature=self.sight_curvature)
-                speed_raw = min(speed_raw, self.preview[0])
-            self.hold_speed_factor = 1.
-            if holding and self.loss_speed_ramp:
-                # Fracao consumida da tolerancia (quadros ou tempo, o que vier antes).
-                grace = min(self.loss_ramp_grace, .9*self.loss_tolerance)
-                progress = max((lost_frames - 1)/max(self.loss_frames - 1, 1),
-                               (lost_for - grace)/(self.loss_tolerance - grace) if self.loss_tolerance > 0 else 1.)
-                progress = float(np.clip(progress, 0., 1.))
-                ramped = max(min(self.min_speed, speed_raw), (1.-progress)*speed_raw + progress*self.min_speed)
-                self.hold_speed_factor = ramped/speed_raw if speed_raw > 0 else 1.
-                speed_raw = ramped
-            if self.line_speed_factor < 1.:
-                # Uma borda so ou memoria: menos certeza, menos velocidade (sem
-                # descer abaixo do minimo operacional).
-                speed_raw = max(min(self.min_speed, speed_raw), speed_raw*self.line_speed_factor)
-            if self.latency_budget > 0 and math.isfinite(age) and age > 0:
-                # Idade media da imagem (o mesmo quadro serve varios passos).
-                self.age_average = (age if self.age_average is None
-                                    else self.age_average + .05*(age - self.age_average))
-                speed_raw = min(speed_raw, max(self.min_speed, self.latency_budget/max(self.age_average, .05)))
-            limit = min(speed_limit, self.line_speed_limit, self.safe_speed, self.external_speed_limit)
-            speed_raw = min(speed_raw, limit)
+            speed_raw, self.speed_reason, limit = self._govern_speed(
+                errors, lateral, speed_curvature, observation, car, holding, lost_frames, lost_for, age,
+                speed_limit, soft)
             target = min(self._filter_speed(speed_raw, car.dt, car.v), limit)
+            if target < speed_raw - 1e-3 and target < car.v + .05:
+                self.speed_reason = 'rampa'  # subindo em rampa (speed_rise_m_s2)
             if sign_hold or coast:
                 car._set_ref(0. if sign_hold else target)
                 car.vel_error_integral = 0.
@@ -1431,16 +1616,37 @@ class RealStanleyFollower:
                 self._record_command(now, steer)
                 # O setter revalida a serial antes de enviar a direcao.
                 active = bool(getattr(car, 'encoder_valid', True))
+        # Caminho conhecido esgotado com o carro andando (e sem outra falha): corta o
+        # acelerador mas MANTEM o esterco ate parar. Zerar a direcao no meio da
+        # curva (como antes) jogava o carro para fora (ensaio de 26/11).
+        path_exhausted = (not active and self.loss_policy == 'distancia' and errors is None
+                          and self.line_memory is not None and finite_sample and abs(float(car.v)) > .08
+                          and not car.emergencia and not obstacle_detected
+                          and getattr(car, 'encoder_valid', True)
+                          and not reverse_gear and not reverse_requested and not moving_backward)
         if not active:
             car._set_ref(0.)
             car.vel_error_integral = 0.
             car.set_u(0.)
-            car.set_steer(0.)
-            self._record_command(now, 0.)
-            self.reset(restart_steering=not finite_sample or car.v <= .08)
-            steer = 0.
-        if active and holding and outlier:
+            self.speed_reason = 'parado'
+            if path_exhausted:
+                steer = self.controller.steer
+                car.set_steer(self.steering_sign * steer)
+                self._record_command(now, steer)
+            else:
+                car.set_steer(0.)
+                self._record_command(now, 0.)
+                self.reset(restart_steering=not finite_sample or car.v <= .08)
+                steer = 0.
+        if path_exhausted:
+            self.status = 'Caminho ja visto esgotado sem cones: acelerador cortado, esterco mantido ate parar'
+        elif active and holding and outlier:
             self.status = 'Quadro com salto impossivel descartado; seguindo ultima trajetoria'
+        elif active and holding and self.loss_policy == 'distancia':
+            self.status = (f'Faixa perdida ha {lost_frames} quadro(s) ({lost_for:.2f} s); seguindo o caminho'
+                           f' ja visto ({self.known_now:.2f} m restantes)')
+        elif active and soft:
+            self.status = f'Corredor incerto: seguindo a trajetoria estimada ({observation.reason})'
         elif active and holding:
             side = {1.: '; procurando a esquerda', -1.: '; procurando a direita'}.get(
                 math.copysign(1., search) if search else 0., '')
@@ -1515,6 +1721,8 @@ class RealStanleyFollower:
                 steer_trim_rad=self.steer_trim,
                 preview_speed_m_s=self.preview[0] if active and self.preview else invalid,
                 preview_curvature_m_inv=self.preview[1] if active and self.preview else invalid,
+                speed_limit_code=float(SPEED_REASONS.index(self.speed_reason)),
+                known_path_m=self.known_now if active else invalid, uncertain_path=int(soft and active),
                 vref=float(car.vref), u=float(car.u))
         self.last_state = dict(
             active=bool(active), hold=bool(holding and active), outlier=bool(outlier),
