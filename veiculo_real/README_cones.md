@@ -2040,3 +2040,15 @@ e pela curva.
 - **O que ainda limita a reta:** a detecção só até 3 m. Com mais alcance, a
   prévia e o caminho conhecido liberariam mais velocidade. Testar 3,5 m pede
   conferir os falsos positivos (parede, portas) e o tempo de detecção.
+
+## 01/12, 21h (zip 13): rotatória — manter o raio na perda
+
+Na rotatória o estimador passava boa parte do tempo em MEMÓRIA ou PERDIDO
+(até 77%). Ao perder os cones, o carro seguia o caminho visto e parava no fim
+dele, ou desfazia a curva pelo dkappa. Agora (`fva_car/lateral.py`,
+`_hold_arc`), com uma curva já identificada (|κ| ≥ `curve_hold_min_curvature`
+= 0,3, R ≤ 3,3 m), o carro segue um **arco de raio constante**: o último raio
+identificado, levado pela odometria. Isso vale por até `curve_hold_m` = 3 m
+andados ou `curve_hold_s` = 5 s, até os cones voltarem. Status: "Cones perdidos
+na curva: mantendo o raio identificado". Na reta nada muda. `curve_hold_m` = 0
+desliga.

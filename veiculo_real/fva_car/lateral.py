@@ -787,6 +787,15 @@ class RealStanleyFollower:
         self.uncertain_min_speed = nonnegative('uncertainty_min_speed', .5)  # abaixo o motor trava e destrava
         self.slow_sigma = positive('uncertainty_slow_sigma_m', .18)        # estimador pediu cautela (slow)
         self.hold_max = positive('path_hold_max_s', 1.5)                   # teto de seguranca sem imagem
+        # Rotatoria (zip 13 de 01/12): curva ja identificada (|kappa| >=
+        # curve_hold_min_curvature) e os cones somem: segue um ARCO de raio
+        # constante (o ultimo identificado), levado pela odometria, por ate
+        # curve_hold_m andados / curve_hold_s, em vez de parar no fim do
+        # caminho visto ou desfazer a curva pelo dkappa. 0 desliga.
+        self.curve_hold_m = nonnegative('curve_hold_m', 3.)
+        self.curve_hold_s = positive('curve_hold_s', 5.)
+        self.curve_hold_min = positive('curve_hold_min_curvature', .3)
+        self.arc_holding = False
         # Seguir a trajetoria so "incerta" piorou a pista virtual (+1,4-2 cm, mais
         # toques); com a perda pela distancia, um quadro incerto ja segue o caminho visto.
         self.use_uncertain_path = bool(self.settings.get('use_uncertain_path', False))
@@ -1196,6 +1205,36 @@ class RealStanleyFollower:
             return 0.
         return self.committed[3] - math.hypot(float(motion[0]), float(motion[1]))
 
+    def _hold_arc(self, car, now, lost_for):
+        """(erros agora, distancia que resta) seguindo o ultimo raio identificado
+        (dkappa = 0) desde o ultimo quadro bom; None fora da rotatoria/curva."""
+        if (self.curve_hold_m <= 0 or self.committed is None or self.odometry is None
+                or not 0 <= lost_for <= self.curve_hold_s):
+            return None
+        errors, _, start, _ = self.committed
+        if abs(errors[2]) < self.curve_hold_min:
+            return None
+        try:
+            motion = self.odometry.delta(start, now)
+        except Exception:  # noqa: BLE001
+            return None
+        if motion is None or not np.all(np.isfinite(motion)):
+            return None
+        dx, dy, dth = (float(v) for v in motion)
+        travelled = math.hypot(dx, dy)
+        left = self.curve_hold_m - travelled
+        if left <= 0.:
+            return None
+        wheelbase = self.controller.wheelbase
+        dx += wheelbase*(math.cos(dth) - 1)
+        dy += wheelbase*math.sin(dth)
+        try:
+            from .corridor import move_states
+        except ImportError:
+            from corridor import move_states
+        moved = move_states([*errors, 0., 1.], dx, dy, dth, self.max_curvature)[0]
+        return (float(moved[0]), float(moved[1]), float(errors[2])), left
+
     def _hold_committed(self, car, now):
         """(erros agora, caminho conhecido restante) levando o ultimo caminho bom
         pelo movimento REAL desde ele (historico de poses); sem historico, pelo
@@ -1583,6 +1622,7 @@ class RealStanleyFollower:
         if line_seen and finite_sample:
             errors = self._remember_path(errors, observation, float(now), car)
         if line_seen:
+            self.arc_holding = False
             self.line_memory, self.line_seen_at = errors, float(now)
             self.line_speed_limit = speed_limit
             factor = getattr(observation, 'speed_factor', 1.)
@@ -1615,8 +1655,13 @@ class RealStanleyFollower:
             # velocidade e limitada pelo que resta dele (_govern_speed), nao pelos
             # quadros perdidos.
             lost_for = float(now) - self.line_seen_at
+            arc = self._hold_arc(car, float(now), lost_for)
             held = self._hold_committed(car, float(now)) if 0 <= lost_for <= self.hold_max else None
-            if held is not None and held[1] > 0.:
+            if arc is not None:
+                errors, self.known_now = arc
+                self.line_memory = errors
+                holding = self.arc_holding = True
+            elif held is not None and held[1] > 0.:
                 errors, self.known_now = held
                 self.line_memory = errors
                 holding = True
@@ -1782,6 +1827,9 @@ class RealStanleyFollower:
                            f' ({self.known_now:.2f} m restantes)')
         elif active and holding and outlier:
             self.status = 'Quadro com salto impossivel descartado; seguindo ultima trajetoria'
+        elif active and holding and self.arc_holding:
+            self.status = (f'Cones perdidos na curva: mantendo o raio identificado (R={1/max(abs(errors[2]), 1e-3):.2f} m,'
+                           f' {self.known_now:.2f} m restantes)')
         elif active and holding and self.loss_policy == 'distancia':
             self.status = (f'Faixa perdida ha {lost_frames} quadro(s) ({lost_for:.2f} s); seguindo o caminho'
                            f' ja visto ({self.known_now:.2f} m restantes)')

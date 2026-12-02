@@ -174,6 +174,29 @@ class ReturningFrameTests(unittest.TestCase):
         self.assertLess(drive.steer, 0.)        # sem caminho visto: a visao manda
 
 
+class RoundaboutArcTests(unittest.TestCase):
+    """Zip 13 (01/12): rotatoria. Curva ja identificada e os cones somem: segue
+    o MESMO raio (arco) pela odometria em vez de parar no fim do caminho visto."""
+    def test_lost_cones_in_a_curve_keep_the_identified_radius(self):
+        drive = Drive(follower(), known=1.)
+        for _ in range(30):
+            drive.step(errors=(0., 0., KAPPA))
+        before = drive.steer
+        for k in range(125):                    # 2,5 s sem cones (1,5 m a 0,6 m/s)
+            self.assertTrue(drive.step(seen=False), f'passo {k}')
+            self.assertGreater(drive.steer, .7*before)
+        self.assertIn('mantendo o raio', drive.follow.status)
+        self.assertAlmostEqual(drive.follow.line_memory[2], KAPPA)
+
+    def test_straight_loss_is_unchanged(self):
+        drive = Drive(follower(), known=1.)
+        for _ in range(30):
+            drive.step(errors=(0., 0., 0.))
+        for _ in range(10):
+            drive.step(seen=False)
+        self.assertNotIn('mantendo o raio', drive.follow.status)
+
+
 class ShortFrameTests(unittest.TestCase):
     def test_short_but_consistent_frame_keeps_the_longer_seen_path(self):
         # Zip 10 (01/12): "Corredor pela memoria" com caminho curto no meio da curva.
