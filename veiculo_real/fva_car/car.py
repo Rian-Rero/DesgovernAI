@@ -585,7 +585,7 @@ class Car:
         else:
             slow += dt / (COAST_FILTER_S + dt) * (v_abs - slow)
         self.v_slow = slow
-        if vref_abs <= 0.15:
+        if vref_abs <= 0.15 or not getattr(self, "coast_allowed", True):
             return 0.0
         low, high = COAST_SPEED
         fraction = (np.clip((slow - vref_abs - COAST_EXCESS) / COAST_EXCESS, 0.0, 1.0)

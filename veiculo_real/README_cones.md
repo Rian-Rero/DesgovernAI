@@ -2011,3 +2011,32 @@ e pela curva.
 - **Visão volta a 1 auxiliar por padrão.** No Pi, 2 auxiliares foram de 14–20
   para 15–19 q/s, a idade da imagem não caiu e o laço de controle piorou (p99
   37–46 → 52–57 ms). A GUI tem a caixa "Visão com 2 auxiliares" para testar.
+
+## 01/12, 20h42 (zip 12): motor cortando na reta e saída da placa em curva
+
+- **Motor cortando na reta.** O caminho visto na reta faz um serrote de 1,2 a
+  2,4 m: a detecção vai só até 3 m (`max_range_cm`) e o caminho encurta
+  conforme o carro anda, até o próximo cone entrar. A vref acompanhava o
+  serrote e o "rolar" (acelerador a zero) entrava a cada queda. Em 2,3 s de
+  motor cortado andando, metade era pelo caminho conhecido e metade pela
+  prévia supondo uma curva logo depois do visto. Agora:
+  - com a visão funcionando, o limite por caminho conhecido pede chegar ao fim
+    dele na velocidade da curva mais fechada (√(a_lat·R_min) ≈ 0,85 m/s), não
+    parado (`known_path_end_speed`; com a visão perdida continua parar). Na
+    reta, a vref sobe ~0,2 m/s no fundo do serrote;
+  - o carro só **rola** para uma curva **vista**, para a placa ou com a visão
+    perdida (`car.coast_allowed`). Para os limites de visibilidade, só o PI
+    alivia, sem cortar o motor.
+  - Benchmark na política "Velocidade máxima": todas as voltas a 2 e 3 m/s
+    (antes 19/20), velocidade média +0–3%.
+- **Saída da placa em curva** (voltas 204207 e 204253). Ao liberar, a roda ia
+  ao batente para fora (+0,27 → −0,35) no instante em que o carro voltava a
+  andar. Parado, o Stanley usava um piso de 0,3 m/s; liberado, o piso sumia
+  com v ~ 0 e atan(k·e/v) estourava. Além disso, o 1º quadro depois da
+  liberação (ainda o estimador derivado) "concordava" com a curva de antes e a
+  visão retomava. Agora o piso continua até o carro andar 1 m. A visão só
+  retoma depois de 0,2 m andados, com 2 quadros seguidos dentro de limites
+  mais apertados (`SIGN_AGREE`).
+- **O que ainda limita a reta:** a detecção só até 3 m. Com mais alcance, a
+  prévia e o caminho conhecido liberariam mais velocidade. Testar 3,5 m pede
+  conferir os falsos positivos (parede, portas) e o tempo de detecção.

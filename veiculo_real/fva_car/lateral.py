@@ -686,7 +686,17 @@ MAX_LATERAL_JUMP = .08  # m
 MAX_REJECTED_FRAMES = 3
 # Quadro novo que concorda com o caminho de antes da parada da placa (|de| m,
 # |dpsi| rad, |dkappa| 1/m): a visao volta a valer antes de sign_resume_trust_m.
-SIGN_AGREE = (.12, .2, .4)
+# Zip 12 (01/12): com (.12, .2, .4) o 1o quadro depois de liberar (ainda o
+# estimador derivado da parada, rumo 0,19 rad diferente) "concordava" e a roda
+# ia para fora. Agora mais apertado, SIGN_AGREE_FRAMES quadros novos seguidos e
+# so depois de o carro andar SIGN_AGREE_AFTER_M.
+SIGN_AGREE = (.08, .12, .3)
+SIGN_AGREE_FRAMES = 2
+SIGN_AGREE_AFTER_M = .2
+# Na saida da placa o Stanley usa no minimo esta velocidade (a mesma da parada)
+# ate o carro andar sign_resume_trust_m: com v ~ 0, atan(k*e/v) levava a roda ao
+# batente para FORA da curva no instante em que o carro voltava a andar.
+SIGN_RESUME_STANLEY_SPEED = .3
 # O que limitou a vref em cada passo (car.csv: speed_limit_code = indice).
 SPEED_REASONS = ('referencia', 'curva', 'previa', 'caminho_conhecido', 'incerteza', 'teto_visao',
                  'fator_estado', 'perda', 'latencia', 'externo', 'seguranca', 'rampa', 'parado')
@@ -764,6 +774,13 @@ class RealStanleyFollower:
         self.known_margin = nonnegative('known_path_margin_m', .3)         # sobra no fim do caminho visto
         self.known_reaction = nonnegative('known_path_reaction_s', .2)
         self.known_default = positive('known_path_default_m', 2.)          # sem a medida do estimador
+        # Velocidade no FIM do caminho visto com a visao funcionando (politica
+        # 'distancia'). <0 (padrao): a da curva mais fechada da pista,
+        # sqrt(a_lat/speed_sight_curvature), a mesma premissa da previa. Zip 12
+        # (01/12): exigir PARAR dentro de 1,2-2,4 m vistos (cones ate 3 m)
+        # segurava a reta em 1,3-1,7 m/s e o serrote do caminho visto cortava o
+        # motor. Com a visao PERDIDA (seguindo o caminho visto) continua parar.
+        self.known_end_speed = float(self.settings.get('known_path_end_speed', -1.))
         self.sigma_fast = positive('uncertainty_sigma_fast_m', .08)        # ate aqui: velocidade cheia
         self.sigma_slow = positive('uncertainty_sigma_slow_m', .25)        # daqui: fator minimo
         self.uncertain_factor = positive('uncertainty_min_factor', .4)
@@ -956,6 +973,9 @@ class RealStanleyFollower:
         self.sign_resume_trust = nonnegative('sign_resume_trust_m', 1.)
         self.sign_trust_left = 0.
         self.sign_trusting = False
+        self.sign_resume_left = 0.     # m ate o fim da saida da placa (piso do Stanley)
+        self.sign_agree_frames = 0
+        self.sign_agree_at = None
         # Rampa assimetrica da vref: sobe no maximo speed_rise_m_s2 (m/s^2) e
         # desce na hora. 0 mantem o passa-baixas simetrico speed_filter_s.
         self.speed_rise = nonnegative('speed_rise_m_s2', 0.)
@@ -1062,14 +1082,31 @@ class RealStanleyFollower:
             return self.preview_distance
         return float(np.clip(self.known_now, self.preview_distance, self.preview_max))
 
-    def _known_speed(self, remaining):
-        """Maior velocidade que ainda para (rolando) dentro do caminho ja visto:
-        v*reacao + v^2/(2a) <= restante - margem."""
+    def _coast_allowed(self, reason, holding):
+        """A reducao pedida e por uma curva vista (ou placa/perda)? Ver apply()."""
+        if reason == 'caminho_conhecido':
+            return bool(holding)
+        if reason == 'previa' and self.preview is not None and self.sight_curvature > 0.:
+            # Pior ponto no fim da previa = a curva suposta alem do que se ve.
+            return self.preview[2] < self._preview_distance() - 1e-6
+        return True
+
+    def _known_end(self):
+        """Velocidade permitida no fim do caminho visto (visao funcionando)."""
+        if self.known_end_speed >= 0.:
+            return self.known_end_speed
+        if self.sight_curvature > 0. and self.lateral_accel > 0.:
+            return math.sqrt(self.lateral_accel/self.sight_curvature)
+        return 0.
+
+    def _known_speed(self, remaining, end=0.):
+        """Maior velocidade que ainda chega (rolando) ao fim do caminho ja visto a
+        `end` m/s (0: parado): v*reacao + (v^2 - end^2)/(2a) <= restante - margem."""
         room = remaining - self.known_margin
         if room <= 0.:
-            return 0.
+            return float(end)
         a, reaction = self.known_deceleration, self.known_reaction
-        return a*(-reaction + math.sqrt(reaction*reaction + 2.*room/a))
+        return -a*reaction + math.sqrt((a*reaction)**2 + end*end + 2.*a*room)
 
     def _uncertainty_speed(self, observation, soft):
         """Velocidade pela incerteza lateral do centro a frente (no lugar dos tetos fixos)."""
@@ -1132,7 +1169,7 @@ class RealStanleyFollower:
             hard += [(speed_limit, 'teto_visao'), (self.line_speed_limit, 'teto_visao')]
         else:
             known = self.known_now if math.isfinite(self.known_now) else self.known_default
-            candidates.append((self._known_speed(known), 'caminho_conhecido'))
+            candidates.append((self._known_speed(known, 0. if holding else self._known_end()), 'caminho_conhecido'))
             if self.curve_state_factor and self.one_border_curve and self.line_speed_factor < 1.:
                 base = current()
                 candidates.append((max(min(self.min_speed, base), base*self.line_speed_factor), 'fator_estado'))
@@ -1418,6 +1455,8 @@ class RealStanleyFollower:
                 self.sign_hold_steer = float(self.controller.steer)
                 self.sign_hold_active = True
             self.sign_trust_left = self.sign_resume_trust   # a confianca so comeca a gastar ao andar
+            self.sign_resume_left = self.sign_resume_trust
+            self.sign_agree_frames = 0
         else:
             self.sign_hold_active = False
         if (isinstance(now, (int, float, np.number)) and math.isfinite(now)
@@ -1523,10 +1562,16 @@ class RealStanleyFollower:
         self.sign_trusting = False
         if (sign_hold or self.sign_trust_left > 0.) and self.committed is not None and finite_sample:
             held = self._hold_committed(car, float(now))
-            agrees = (held is not None and line_seen and not sign_hold
-                      and abs(errors[0] - held[0][0]) <= SIGN_AGREE[0]
-                      and abs(errors[1] - held[0][1]) <= SIGN_AGREE[1]
-                      and abs(errors[2] - held[0][2]) <= SIGN_AGREE[2])
+            close = (held is not None and line_seen and not sign_hold
+                     and self.sign_resume_trust - self.sign_trust_left >= SIGN_AGREE_AFTER_M
+                     and abs(errors[0] - held[0][0]) <= SIGN_AGREE[0]
+                     and abs(errors[1] - held[0][1]) <= SIGN_AGREE[1]
+                     and abs(errors[2] - held[0][2]) <= SIGN_AGREE[2])
+            stamp = getattr(observation, 'timestamp', None)
+            if stamp != self.sign_agree_at:      # cada quadro novo conta uma vez
+                self.sign_agree_at = stamp
+                self.sign_agree_frames = self.sign_agree_frames + 1 if close else 0
+            agrees = close and self.sign_agree_frames >= SIGN_AGREE_FRAMES
             if agrees or held is None or (not sign_hold and held[1] <= self.known_margin):
                 self.sign_trust_left = 0.   # visao concorda (ou o caminho visto acabou): volta ao normal
             else:
@@ -1619,6 +1664,12 @@ class RealStanleyFollower:
                 errors, lateral, speed_curvature, observation, car, holding, lost_frames, lost_for, age,
                 speed_limit, soft)
             target = min(self._filter_speed(speed_raw, car.dt, car.v), limit)
+            # O carro so ROLA (acelerador a zero, fva_car/car.py) para reduzir
+            # antes de uma curva VISTA, da placa ou com a visao perdida. Limites
+            # de visibilidade (caminho visto curto, curva "desconhecida" depois
+            # dele) fazem serrote na reta: ai so o PI alivia (zip 12 de 01/12:
+            # metade dos cortes de motor na reta eram desses).
+            car.coast_allowed = self._coast_allowed(self.speed_reason, holding)
             if target < speed_raw - 1e-3 and target < car.v + .05:
                 self.speed_reason = 'rampa'  # subindo em rampa (speed_rise_m_s2)
             if sign_hold or coast:
@@ -1629,10 +1680,13 @@ class RealStanleyFollower:
                 car.set_vel(target)
             active = bool(getattr(car, 'encoder_valid', True))
             stanley_speed = car.vref if self.use_vref else self._filter_measured_speed(car.v, car.dt)
-            if sign_hold:
-                # Mantem a direcao da curva com o carro parado, evitando a
-                # amplificacao do erro transversal do Stanley perto de v = 0.
-                stanley_speed = max(stanley_speed, .3)
+            if not sign_hold and self.sign_resume_left > 0.:
+                self.sign_resume_left -= abs(float(car.v))*float(car.dt)
+            if sign_hold or self.sign_resume_left > 0.:
+                # Mantem a direcao da curva com o carro parado E na saida,
+                # evitando a amplificacao do erro transversal do Stanley perto
+                # de v = 0 (zip 12: na saida a roda ia ao batente para fora).
+                stanley_speed = max(stanley_speed, SIGN_RESUME_STANLEY_SPEED)
             reference_valid = (isinstance(stanley_speed, (int, float, np.number))
                                and math.isfinite(stanley_speed))
             active = active and reference_valid

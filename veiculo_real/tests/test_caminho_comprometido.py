@@ -210,16 +210,39 @@ class SignStopInCurveTests(unittest.TestCase):
             self.assertGreater(drive.steer, .5*before)
         self.assertTrue(drive.follow.last_state['active'])
 
-    def test_vision_takes_over_when_it_agrees_with_the_path(self):
+    def test_wheel_does_not_flip_when_the_car_starts_moving_again(self):
+        # Zip 12 (01/12, volta 204207): parado em curva a esquerda com +0,27 de
+        # roda; ao liberar, com v ~ 0 a roda foi a -0,35 (batente para fora).
         drive = Drive(follower())
         for _ in range(30):
-            drive.step(errors=(0., 0., KAPPA))
+            drive.step(errors=(-.1, .3, KAPPA))
+        drive.car.v = 0.
+        for _ in range(60):
+            drive.step(errors=(-.1, .3, KAPPA), sign_hold=True)
+        held = drive.steer
+        self.assertGreater(held, .1)
+        for k in range(80):                     # saindo: 0 -> 0,5 m/s em 1,6 s
+            drive.car.v = .5*k/80
+            # 1o quadro depois de liberar: estimador derivado na parada, perto o
+            # bastante do caminho antigo para o limite antigo "concordar".
+            drive.step(errors=(-.2, .13, .57))
+            self.assertGreater(drive.steer, .5*held, f'passo {k}')
+
+    def test_vision_takes_over_when_it_agrees_with_the_path(self):
+        # Caminho reto (o carro de teste anda reto): o caminho de antes da parada,
+        # levado pela odometria, e o da visao nova concordam de verdade.
+        drive = Drive(follower(), known=4.)
+        for _ in range(30):
+            drive.step(errors=(.05, 0., 0.))
         drive.car.v = 0.
         for _ in range(20):
             drive.step(errors=self.DRIFTED, sign_hold=True)
         drive.car.v = .5
-        for _ in range(6):
-            drive.step(errors=(0., 0., KAPPA))
+        for _ in range(8):                      # 0,08 m: cedo demais para a visao retomar
+            drive.step(errors=(.05, 0., 0.))
+        self.assertGreater(drive.follow.sign_trust_left, 0.)
+        for _ in range(30):                     # passou de 0,2 m: 2 quadros que concordam
+            drive.step(errors=(.05, 0., 0.))
         self.assertEqual(drive.follow.sign_trust_left, 0.)
         self.assertNotIn('antes da parada', drive.follow.status)
 
@@ -240,7 +263,8 @@ class SignStopInCurveTests(unittest.TestCase):
 class MaxSpeedPolicyTests(unittest.TestCase):
     """speed_policy 'distancia' (--politica-velocidade distancia, caixa da GUI)."""
     def test_speed_drops_only_to_stop_within_the_seen_path(self):
-        drive = Drive(follower(speed_policy='distancia', velocity_reference=3., curve_lateral_accel=50.), known=1.2)
+        drive = Drive(follower(speed_policy='distancia', velocity_reference=3., curve_lateral_accel=50.,
+                               known_path_end_speed=0.), known=1.2)
         for _ in range(5):
             drive.step(path_sigma_m=.05)
         follow = drive.follow
@@ -250,6 +274,42 @@ class MaxSpeedPolicyTests(unittest.TestCase):
         # Cabe parar: v*reacao + v^2/(2a) = restante - margem.
         self.assertAlmostEqual(v*follow.known_reaction + v*v/(2*follow.known_deceleration),
                                follow.known_now - follow.known_margin, places=6)
+
+    def test_with_vision_the_end_of_the_seen_path_is_the_tightest_curve_speed(self):
+        # Zip 12 (01/12): exigir PARAR em 1,2-2,4 m vistos segurava a reta.
+        follow = RealStanleyFollower(mission.follower_config(
+            dict(mission.parameters, speed_policy='distancia', velocity_reference=3.), 'cones', {}))
+        end = follow._known_end()
+        self.assertAlmostEqual(end, math.sqrt(follow.lateral_accel/follow.sight_curvature))
+        self.assertGreater(end, .5)
+        v = follow._known_speed(1.6, end)
+        room = 1.6 - follow.known_margin
+        self.assertAlmostEqual(v*follow.known_reaction + (v*v - end*end)/(2*follow.known_deceleration), room)
+        self.assertGreater(v, follow._known_speed(1.6) + .15)
+        drive = Drive(follower(speed_policy='distancia', velocity_reference=3., curve_lateral_accel=50.,
+                               known_path_end_speed=.85), known=1.6)
+        for _ in range(5):
+            drive.step(path_sigma_m=.05)
+        self.assertAlmostEqual(drive.car.vref, drive.follow._known_speed(drive.follow.known_now, .85), places=6)
+        for _ in range(4):              # visao perdida: volta a exigir parar no caminho visto
+            drive.step(seen=False)
+        self.assertLessEqual(drive.car.vref, drive.follow._known_speed(drive.follow.known_now) + 1e-6)
+
+    def test_engine_is_cut_only_for_a_seen_curve(self):
+        # Zip 12 (01/12): o serrote do caminho visto cortava o motor na reta.
+        settings = dict(mission.parameters, speed_policy='distancia', velocity_reference=3.)
+        follow = RealStanleyFollower(mission.follower_config(settings, 'cones', {}))
+        follow.odometry = PoseHistory()
+        drive = Drive(follow, known=1.6)
+        for _ in range(10):
+            drive.step(errors=(0., 0., 0.), path_sigma_m=.05)
+        self.assertIn(follow.speed_reason, ('caminho_conhecido', 'previa', 'rampa'))
+        self.assertFalse(drive.car.coast_allowed)        # reta: so visibilidade
+        drive.known = 3.
+        for k in range(40):                              # curva fechada vista (sem salto)
+            drive.step(errors=(0., 0., min(.9, .05*k)), path_sigma_m=.05)
+        self.assertIn(follow.speed_reason, ('previa', 'curva'))
+        self.assertTrue(drive.car.coast_allowed)
 
     def test_caution_is_an_absolute_speed_not_a_fraction_of_the_reference(self):
         drive = Drive(follower(speed_policy='distancia', velocity_reference=3., curve_lateral_accel=50.), known=4.)
