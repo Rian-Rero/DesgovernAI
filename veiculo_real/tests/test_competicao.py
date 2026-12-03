@@ -210,6 +210,18 @@ class ControllerTests(unittest.TestCase):
         command = controller.update(t, pose, .5, .05, 4., True, observation=lost)
         self.assertIsNone(command.override)   # ja viu o corredor: nao volta a andar cego
 
+    def test_prova1_heading_lock_steers_back_to_the_chosen_side(self):
+        controller = CompetitionController({"prova": 1})
+        controller.phase, controller.decision, controller.odometer = "PERCURSO", "esquerda", 4.
+        controller.heading = math.radians(-12.)
+        command = controller._wrong_way("esquerda", [])
+        self.assertGreater(command.override[0], 0.)          # esterca para a esquerda
+        controller.heading = math.radians(1.)
+        self.assertIsNone(controller._wrong_way("esquerda", []))
+        controller.odometer = 1.   # largada: centralizacao nao dispara a trava
+        controller.heading = math.radians(-15.)
+        self.assertIsNone(controller._wrong_way("esquerda", []))
+
     def test_prova1_speed_caps_leave_the_straights_fast(self):
         settings = CompetitionController({"prova": 1}).settings
         self.assertGreaterEqual(settings.fork_approach_speed, 1.5)

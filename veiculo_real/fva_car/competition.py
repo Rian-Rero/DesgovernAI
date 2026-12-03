@@ -857,7 +857,14 @@ class CompetitionSettings:
     # Boca do Y: o tronco alarga e o estimador entra em recuperacao (teto 0,35 m/s,
     # ~1,7 s a 0,35-0,6 m/s em 03/12) mesmo com 3,6-4,5 m de caminho conhecido. Com a
     # placa lida e o Y a frente, o teto da visao nao desce abaixo disto (0 desliga).
-    mouth_speed: float = .9
+    mouth_speed: float = 1.2   # tambem o teto de 'uma borda so' (0,9) no tronco reto
+    # Trava de rumo: lado decidido, Y a frente e o carro virando para o lado ERRADO
+    # mais que isto (graus, desde a largada): contra-esterca para o lado certo
+    # (03/12 19:38: placa ESQUERDA lida, ponta nao reconhecida, seguidor foi a direita).
+    wrong_way_deg: float = 10.
+    wrong_way_after_m: float = 2.5   # a largada centraliza o carro (giros de ate 16 graus)
+    wrong_way_steer: float = .8   # fracao do esterco maximo
+    wrong_way_speed: float = .7
     mouth_after_m: float = 2.0
     guard_gap_m: float = .38
     guard_range_m: float = 1.2
@@ -1184,6 +1191,32 @@ class CompetitionController:
                 push += max(0., s.guard_gap_m + float(np.max(right[:, 1])))
         return float(np.clip(push, -s.guard_max_m, s.guard_max_m))
 
+    def _wrong_way(self, side, messages):
+        """Lado decidido pela placa e o carro girando para o outro lado antes do Y:
+        esterca para o lado certo ate o rumo voltar a reta (ou ao lado certo)."""
+        s = self.settings
+        if (s.wrong_way_deg <= 0. or self.decision is None or self.locked or self.fork_done
+                or self.fork_tip is not None or self.phase != "PERCURSO"
+                or self.odometer < s.wrong_way_after_m):
+            self.wrong_way_on = False
+            return None
+        sign = 1. if side == "esquerda" else -1.
+        wrong = -sign*math.degrees(self.heading)          # > 0: virado para o lado errado
+        on = getattr(self, "wrong_way_on", False)
+        if not on and wrong < s.wrong_way_deg:
+            return None
+        if on and wrong <= 0.:
+            self.wrong_way_on = False
+            messages.append("trava de rumo: de volta a reta; seguidor retoma")
+            return None
+        if not on:
+            self.wrong_way_on = True
+            messages.append(f"trava de rumo: virando para o lado errado ({wrong:.0f} graus);"
+                            f" esterçando para a {side}")
+        self.status = f"Trava de rumo: corrigindo para a {side} ({wrong:.0f} graus do lado errado)"
+        return CompetitionCommand(self.phase, override=(sign*s.wrong_way_steer*self.max_steer, s.wrong_way_speed),
+                                  keep=side)
+
     def _start_blind(self, observation, messages):
         """Sem corredor nenhum desde a largada: reto devagar ate os cones aparecerem."""
         s = self.settings
@@ -1302,6 +1335,9 @@ class CompetitionController:
         fork = self._fork(side, observation, messages)
         if fork is not None:
             return fork
+        wrong = self._wrong_way(side, messages)
+        if wrong is not None:
+            return wrong
         source = self.decision_source or "padrao (placa ainda nao vista)"
         self.status = (f"Percurso: ramo da {side} ({source})"
                        + (" | ramo tomado, PARE armado" if self.locked else ""))
