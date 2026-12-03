@@ -77,6 +77,35 @@ class CompetitionCommandTests(unittest.TestCase):
         self.assertIn("--sem-ilha", argv)
         self.assertNotIn("--sem-ilha", gui.competition_sim_command({"prova": "1"}, python="python3"))
 
+    def test_start_gap_reaches_main_and_auto_entry_is_left_to_the_car(self):
+        command = gui.build_competition_command({"prova": "2", "start_gap": "0,55"})
+        self.assertNotIn("--entrada-reta", command)
+        competition = parsed(command)["competition"]
+        self.assertAlmostEqual(competition["start_gap_m"], .55)
+        self.assertNotIn("entry_straight_m", competition)
+        command = gui.build_competition_command({"prova": "2", "entry_straight": "0.3"})
+        self.assertAlmostEqual(parsed(command)["competition"]["entry_straight_m"], .3)
+
+    def test_simulator_uses_the_same_track_measurements_as_the_car(self):
+        argv = gui.competition_sim_command({"prova": "2", "lane_width": "0.8", "start_gap": "0.5"},
+                                           python="python3")
+        self.assertEqual(argv[argv.index("--largura") + 1], "0.8")
+        self.assertEqual(argv[argv.index("--largada-borda") + 1], "0.5")
+        self.assertIn("start_gap_m=0.5", argv)
+        self.assertFalse(any(a.startswith("entry_straight_m=") for a in argv))
+        argv = gui.competition_sim_command({"prova": "2"}, python="python3")
+        self.assertEqual(argv[argv.index("--largura") + 1], "0.9")
+        optimize = gui.competition_sim_command({"prova": "2"}, python="python3", optimize=True)
+        self.assertIn("--otimizar", optimize)
+        self.assertNotIn("--saida", optimize)
+
+    def test_optimizer_line_is_parsed(self):
+        values, summary = gui.parse_competition_best(
+            "RECOMENDADO entry_straight_m=0.4 entry_turn_deg=60 exit_lead_m=0.1 | 8/8 certas, 0 toques")
+        self.assertEqual(values, {"entry_straight": "0.4", "entry_angle": "60", "exit_lead": "0.1"})
+        self.assertEqual(summary, "8/8 certas, 0 toques")
+        self.assertIsNone(gui.parse_competition_best("saida 1 semente 0: OK"))
+
     def test_default_exit_lead_matches_controller(self):
         from fva_car.competition import CompetitionSettings
         self.assertAlmostEqual(float(gui.COMPETITION_DEFAULTS["exit_lead"]), CompetitionSettings().exit_lead_m)

@@ -28,16 +28,19 @@ Tudo o que se usa no dia está nesta aba; não é preciso trocar de aba.
 2. **Medir na pista** (trena):
    - **lado do quadrado preto do ArUco**: vai no campo "Lado do quadrado preto do ArUco" do
      cartão Carro e visão. Ele dá a distância da placa e, portanto, a parada da prova 1;
-   - prova 2: **largura da faixa da rotatória**, **raio da ilha** (do centro até os cones verdes) e a
-     **distância da frente do carro até a borda da rotatória** na largada.
-3. Escolher a prova, conferir os campos e clicar em **🧪 Simular agora** com as medidas da pista
-   (marque "Testar as 4 saídas" na prova 2). O simulador mostra se a saída é a certa, se há
-   toques e o tempo; o resumo aparece no painel. Ajuste e simule de novo até não haver toques.
-4. Posicionar o carro, clicar em **▶ INICIAR PROVA** e esperar a fase **Aguardando a largada**.
+   - prova 2: **largura da faixa da rotatória**, **frente do carro até a borda** (na largada, até
+     a linha dos cones de fora) e **raio da ilha** (do centro até os cones verdes). Os três vão na
+     seção "Pista" do cartão da rotatória. As duas primeiras vão também para o carro.
+3. Prova 2: clicar em **🎯 Otimizar para esta pista** (~20 s). O simulador, com as medidas da
+   pista, testa a entrada (reta e ângulo) e a antecipação da saída nas 4 saídas e oferece aplicar
+   os melhores valores nos campos.
+4. Clicar em **🧪 Simular agora** (marque "Testar as 4 saídas") para conferir. O resumo aparece no
+   painel.
+5. Posicionar o carro, clicar em **▶ INICIAR PROVA** e esperar a fase **Aguardando a largada**.
    O carro fica parado até o obstáculo sair.
-5. A organização retira o obstáculo e o carro sai sozinho. A fase, as etapas e a decisão aparecem
+6. A organização retira o obstáculo e o carro sai sozinho. A fase, as etapas e a decisão aparecem
    no painel.
-6. Depois: **📥 Coletar dados**. Cada volta grava `competicao.json`, com a fase final, a decisão e
+7. Depois: **📥 Coletar dados**. Cada volta grava `competicao.json`, com a fase final, a decisão e
    o círculo ajustado.
 
 > A prova 3 (surpresa) usa a aba **Comandos** normal.
@@ -105,7 +108,12 @@ isso a prova 2 usa um **modelo geométrico da rotatória**, feito para enxergar 
 1. **Placa ID 1-4**: decidida com 2 leituras, de preferência ainda parado na largada. Sem placa,
    vale a "Saída se a placa não for lida".
 2. **Entrada** (manobra fixa): anda reto "Andar reto antes de virar" m e vira à direita com o
-   "Raio da curva de entrada" até girar "Quanto virar para entrar" graus.
+   "Raio da curva de entrada" até girar "Quanto virar para entrar" graus. A reta é automática:
+   a "Frente do carro até a borda" − 0,15 m.
+
+   Sem essa compensação, a manobra só servia para a largada a 0,25 m da borda. Com a largada a
+   0,6 m, o carro encostava na entrada em todas as 8 tentativas (11 toques); compensando, foram
+   4 toques em 24.
 3. **Círculo** (`RoundaboutModel`): os cones vistos vão para o referencial da odometria.
    - Um RANSAC ajusta o círculo da borda de fora. A nota de cada círculo é a cobertura angular, e
      não o número de cones, para que as fileiras dos acessos (retas radiais) não ganhem da borda.
@@ -144,7 +152,8 @@ encostava no cone da boca do acesso: eram 4 toques na pista padrão e 5 sem a il
 | Campo | Padrão | Quando mexer |
 |---|---|---|
 | Largura da faixa da rotatória | 0 (auto) | **Meça.** Como a câmera quase nunca vê a ilha, é ela que dá o meio da faixa. Auto = 0,9 m |
-| Andar reto antes de virar | 0,10 m | Simulado com a frente do carro a 0,25 m da borda; mais longe da borda → aumente |
+| Frente do carro até a borda | 0,25 m | **Meça** na largada. Dá a reta da entrada |
+| Andar reto antes de virar | auto | auto = frente até a borda − 0,15 m. O 🎯 Otimizar ajusta |
 | Quanto virar para entrar | 60° | Bate na borda de fora logo depois de entrar → aumente; na ilha → diminua |
 | Antecipar a saída | 0,10 m | Bate no cone **antes** da boca do acesso → diminua; passa do acesso → aumente |
 | Raio da curva de saída | 1,15 m | Raio mínimo real do carro (~1,1 m a 20° de esterço) |
@@ -184,6 +193,19 @@ python3 tools/pista_competicao.py --prova 2 --saida 3 --set exit_lead_m=0.2 --se
 ```bash
 python3 tools/pista_competicao.py --prova 2 --sem-ilha --sementes 4
 ```
+
+```bash
+python3 tools/pista_competicao.py --prova 2 --largura 0.8 --raio-ilha 0.7 --largada-borda 0.4 --otimizar
+```
+
+`--otimizar` (o botão 🎯 da aba) faz duas etapas com as medidas da pista:
+
+1. testa a reta da entrada (auto ± 10 cm) e o ângulo da entrada (50, 60 e 70 graus) nas saídas 1 e
+   3;
+2. com a melhor entrada, testa a antecipação da saída de 0 a 0,3 m nas 4 saídas.
+
+A ordem de preferência é: mais saídas certas, depois menos toques, depois mais folga dos cones. Na
+rotatória apertada (ilha 0,7 m, faixa 0,8 m) os toques caíram de 35 em 16 tentativas para 7 em 24.
 
 `--sem-ilha` esconde os cones da ilha da câmera, o pior caso. Na prova 2 cada linha mostra também
 `ilha vista=N%`, a fração dos quadros, enquanto o carro circula, em que algum cone da ilha cai na

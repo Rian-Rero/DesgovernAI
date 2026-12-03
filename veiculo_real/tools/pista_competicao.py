@@ -12,6 +12,7 @@ regras. Serve para conferir a logica e para escolher os ajustes da prova 2
     python3 tools/pista_competicao.py --prova 2                  # saidas 1 a 4
     python3 tools/pista_competicao.py --prova 2 --largura 0.8 --raio-ilha 0.7 --saida 3 --plot r.png
     python3 tools/pista_competicao.py --prova 2 --set exit_lead_m=0.4 --set exit_radius_m=1.1
+    python3 tools/pista_competicao.py --prova 2 --largada-borda 0.5 --raio-ilha 1.0 --otimizar
 
 Medidas da pista (meca na hora!): --largura (pista/faixa da rotatoria, m),
 --raio-ilha (raio dos cones verdes do centro, m), --espacamento (entre cones).
@@ -180,6 +181,8 @@ def run(prova, track, aruco_id, settings=None, config_changes=None, seed=0, fps=
 
     rng = np.random.default_rng(seed)
     competition = {"prova": prova, **(settings or {})}
+    if prova == 2:
+        competition.setdefault("start_gap_m", start_gap)  # a medida da pista vai para o carro
     config = base_config({"competition": competition, "obstacle_stop": False, **(config_changes or {})})
     if prova == 1:
         config["aruco"] = {**config["aruco"], "stop_at_m": -.15}
@@ -360,6 +363,71 @@ def _roundabout_result(track, car, data):
     return dict(exit=exit_number, exit_time_s=float(data[crossing, 0]))
 
 
+########################################
+# Otimizador da prova 2 (medidas da pista de verdade)
+########################################
+def _trial(job):
+    """Uma tentativa da prova 2: (certa, toques, folga minima m, tempo ate a saida s)."""
+    settings, changes, geometry, aruco_id, seed = job
+    track = roundabout_track(width=geometry["width"], island=geometry["island"], spacing=geometry["spacing"],
+                             rng=np.random.default_rng(100 + seed))
+    result = run(2, track, aruco_id, settings, changes, seed=seed, start_gap=geometry["gap"],
+                 hide_island=geometry.get("hide_island", False))
+    right = bool(result["finished"] and result["exit"] == aruco_id)
+    elapsed = result["exit_time_s"] - 1.0 if math.isfinite(result["exit_time_s"]) else 99.
+    return right, int(result["hits"]), float(result["min_gap_m"]), float(elapsed)
+
+
+def _evaluate(candidates, base, changes, geometry, exits, seeds, workers):
+    from concurrent.futures import ProcessPoolExecutor
+
+    jobs = [({**base, **candidate}, changes, geometry, exit_id, seed)
+            for candidate in candidates for exit_id in exits for seed in range(seeds)]
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(_trial, jobs, chunksize=1))
+    per = len(exits)*seeds
+    rows = []
+    for index, candidate in enumerate(candidates):
+        chunk = results[index*per:(index + 1)*per]
+        rows.append(dict(candidate=candidate, right=sum(r[0] for r in chunk), total=per,
+                         hits=sum(r[1] for r in chunk), gap=min(r[2] for r in chunk),
+                         time=float(np.mean([r[3] for r in chunk]))))
+    # Mais saidas certas, menos toques, mais folga dos cones (arredondada) e so entao o tempo.
+    rows.sort(key=lambda r: (-r["right"], r["hits"], -round(r["gap"], 2), r["time"]))
+    return rows
+
+
+def _describe(row):
+    values = " ".join(f"{k}={v:g}" for k, v in row["candidate"].items())
+    return (f"{values:<55} {row['right']}/{row['total']} certas, {row['hits']} toques,"
+            f" folga min {100*row['gap']:.0f} cm, {row['time']:.1f} s")
+
+
+def optimize(base, changes, geometry, seeds=2, workers=None, log=print):
+    """Escolhe a entrada (reta e quanto virar) e a antecipacao da saida para a pista
+    medida: 1) entrada, com as saidas 1 e 3; 2) antecipacao, com as 4 saidas.
+    Devolve o dicionario recomendado (chaves do CompetitionSettings)."""
+    auto = max(0., geometry["gap"] - .15)
+    straights = sorted({round(max(0., auto + d), 2) for d in (-.1, -.05, 0., .05, .1)})
+    turns = sorted({50., 60., 70., float(base.get("entry_turn_deg", 60.))})
+    entries = [dict(entry_straight_m=a, entry_turn_deg=b) for a in straights for b in turns]
+    log(f"Etapa 1/2: entrada ({len(entries)} combinacoes x saidas 1 e 3 x {seeds} sementes)")
+    rows = _evaluate(entries, base, changes, geometry, (1, 3), seeds, workers)
+    for row in rows[:5]:
+        log("  " + _describe(row))
+    entry = rows[0]["candidate"]
+    leads = sorted({0., .05, .1, .15, .2, .3, float(base.get("exit_lead_m", .1))})
+    exits = [dict(entry, exit_lead_m=lead) for lead in leads]
+    log(f"Etapa 2/2: antecipacao da saida ({len(exits)} valores x saidas 1 a 4 x {seeds} sementes)")
+    rows = _evaluate(exits, base, changes, geometry, (1, 2, 3, 4), seeds, workers)
+    for row in rows[:5]:
+        log("  " + _describe(row))
+    best = rows[0]
+    log(f"RECOMENDADO {' '.join(f'{k}={v:g}' for k, v in best['candidate'].items())}"
+        f" | {best['right']}/{best['total']} certas, {best['hits']} toques, folga min {100*best['gap']:.0f} cm")
+    return best["candidate"], best
+
+
 def plot(track, results, path):
     import matplotlib
     matplotlib.use("Agg")
@@ -398,6 +466,8 @@ def main(argv=None):
                         help="Ajuste do main.parameters (ex.: stanley_gain=2.0)")
     parser.add_argument("--sem-ilha", action="store_true",
                         help="Prova 2: a camera nunca ve a ilha (so a borda de fora e os acessos)")
+    parser.add_argument("--otimizar", action="store_true",
+                        help="Prova 2: procura a entrada e a antecipacao da saida para esta pista")
     parser.add_argument("--plot", help="Figura com as trajetorias (PNG)")
     parser.add_argument("--verbose", action="store_true", help="Mensagens da prova de cada tentativa")
     args = parser.parse_args(argv)
@@ -405,6 +475,13 @@ def main(argv=None):
     settings = {key: parse_value(value) for key, value in settings.items()}
     changes = {key: parse_value(value) for key, value in (item.split("=", 1) for item in args.config)}
     changes.setdefault("velocity_reference", args.speed)
+    if args.otimizar:
+        if args.prova != 2:
+            parser.error("--otimizar e so para a prova 2")
+        geometry = dict(width=args.largura, island=args.raio_ilha, spacing=args.espacamento,
+                        gap=args.largada_borda, hide_island=args.sem_ilha)
+        _, best = optimize(settings, changes, geometry, seeds=max(1, min(args.sementes, 3)))
+        return 0 if best["right"] == best["total"] else 1
     results = []
     ids = (1, 2) if args.prova == 1 else tuple(args.saida or (1, 2, 3, 4))
     for aruco_id in ids:

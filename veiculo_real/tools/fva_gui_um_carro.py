@@ -270,7 +270,8 @@ COMPETITION_DEFAULTS = {
     "roundabout_speed": "1.0", # --vel-rotatoria
     "maneuver_speed": "0.6",   # --vel-manobra (entrada e saida)
     "lane_width": "0",         # --largura-faixa (0 = pela ilha ou 0,9 m)
-    "entry_straight": "0.10",  # --entrada-reta
+    "start_gap": "0.25",       # --largada-borda: frente do carro ate a borda da rotatoria (MEDIR)
+    "entry_straight": "auto",  # --entrada-reta (auto = largada-borda - 0,15 m)
     "entry_angle": "60",       # --entrada-angulo
     "entry_radius": "1.0",     # --entrada-raio
     "exit_lead": "0.10",       # --saida-antecipa
@@ -280,9 +281,8 @@ COMPETITION_DEFAULTS = {
     "strip_sat": "45",         # --faixa-saturacao
     "circle": True,            # False: --sem-circulo
     # Simulador local (tools/pista_competicao.py): medidas da pista de verdade.
-    "sim_width": "0.9",
-    "sim_island": "0.85",
-    "sim_gap": "0.25",
+    "sim_width": "0.9",        # prova 1: largura da pista
+    "sim_island": "0.85",      # prova 2: raio da ilha (a largura e a largada sao os campos da prova)
     "sim_all_exits": False,    # prova 2: simula as 4 saidas (senao so a "sem placa")
     "sim_hide_island": False,  # prova 2: camera nunca ve a ilha (pior caso)
 }
@@ -290,6 +290,7 @@ COMPETITION_FLAGS = {
     1: (("branch_default", "--ramo-padrao", str), ("stop_before_cm", "--parar-antes", lambda v: f"{float(v)/100:g}")),
     2: (("exit_default", "--saida-padrao", str), ("roundabout_speed", "--vel-rotatoria", float),
         ("maneuver_speed", "--vel-manobra", float), ("lane_width", "--largura-faixa", float),
+        ("start_gap", "--largada-borda", float),
         ("entry_straight", "--entrada-reta", float), ("entry_angle", "--entrada-angulo", float),
         ("entry_radius", "--entrada-raio", float), ("exit_lead", "--saida-antecipa", float),
         ("exit_radius", "--saida-raio", float), ("after_exit", "--apos-saida", float),
@@ -298,10 +299,18 @@ COMPETITION_FLAGS = {
 # Chaves do CompetitionSettings no simulador para os campos da prova 2.
 COMPETITION_SIM_KEYS = {
     "roundabout_speed": "roundabout_speed", "maneuver_speed": ("entry_speed", "exit_speed"),
-    "lane_width": "lane_width_m", "entry_straight": "entry_straight_m", "entry_angle": "entry_turn_deg",
+    "lane_width": "lane_width_m", "start_gap": "start_gap_m", "entry_straight": "entry_straight_m",
+    "entry_angle": "entry_turn_deg",
     "entry_radius": "entry_radius_m", "exit_lead": "exit_lead_m", "exit_radius": "exit_radius_m",
     "after_exit": "after_exit_m", "count": "count_mode",
 }
+# Campos que aceitam "auto" (o carro calcula; a opcao nao vai na linha).
+COMPETITION_AUTO = ("entry_straight",)
+# Linha final do otimizador (tools/pista_competicao.py --otimizar).
+COMPETITION_BEST_RE = re.compile(r"RECOMENDADO\s+(.*?)\s*\|\s*(.*)")
+# Chave do CompetitionSettings -> campo da aba (para aplicar a recomendacao).
+COMPETITION_FROM_SETTINGS = {"entry_straight_m": "entry_straight", "entry_turn_deg": "entry_angle",
+                             "exit_lead_m": "exit_lead"}
 COMPETITION_LINE_RE = re.compile(r"PROVA\s+(\d)\s*\|\s*([A-Z_]+)\s*\|\s*(.*)")
 # Etapas mostradas na aba (rotulo, fases do CompetitionController que caem nela).
 COMPETITION_STEPS = {
@@ -351,6 +360,23 @@ def parse_competition_decision(line: str):
     return None
 
 
+def _is_auto(value) -> bool:
+    return str(value).strip().lower() in ("", "auto")
+
+
+def parse_competition_best(line: str):
+    """({campo da aba: valor}, resumo) da linha RECOMENDADO do otimizador, ou None."""
+    match = COMPETITION_BEST_RE.search(ANSI_ESCAPE_RE.sub("", line))
+    if not match:
+        return None
+    values = {}
+    for item in match.group(1).split():
+        key, _, value = item.partition("=")
+        if key in COMPETITION_FROM_SETTINGS:
+            values[COMPETITION_FROM_SETTINGS[key]] = value
+    return values, match.group(2).strip()
+
+
 def _number(value, cast=float):
     """Valor do campo (virgula ou ponto) convertido, ou ValueError."""
     return cast(str(value).strip().replace(",", "."))
@@ -370,6 +396,8 @@ def build_competition_command(competition: dict, mission: dict = None) -> str:
              f"--largada-perto {_number(c['start_near']):g}",
              f"--largada-confirma {_number(c['start_confirm']):g}"]
     for key, flag, cast in COMPETITION_FLAGS[prova]:
+        if key in COMPETITION_AUTO and _is_auto(c[key]):
+            continue
         try:
             value = cast(c[key]) if cast is str else cast(str(c[key]).replace(",", "."))
         except ValueError:
@@ -382,18 +410,29 @@ def build_competition_command(competition: dict, mission: dict = None) -> str:
     return " ".join(parts)
 
 
-def competition_sim_command(competition: dict, python: str = sys.executable, seeds: int = 2) -> list:
-    """argv do simulador local (tools/pista_competicao.py) com os ajustes da aba."""
+def competition_sim_command(competition: dict, python: str = sys.executable, seeds: int = 2,
+                            optimize: bool = False) -> list:
+    """argv do simulador local (tools/pista_competicao.py) com os ajustes da aba.
+    Prova 2: a largura da faixa e a largada sao as MESMAS medidas que vao para o carro.
+    optimize: procura a entrada e a antecipacao da saida (--otimizar)."""
     c = {**COMPETITION_DEFAULTS, **(competition or {})}
     prova = int(c["prova"])
-    argv = [python, "-u", "tools/pista_competicao.py", "--prova", str(prova), "--sementes", str(int(seeds)),
-            "--largura", f"{_number(c['sim_width']):g}", "--speed", f"{_number(c['speed']):g}"]
+    width = _number(c["sim_width"]) if prova == 1 else (_number(c["lane_width"]) or .9)
+    argv = [python, "-u", "tools/pista_competicao.py", "--prova", str(prova),
+            "--sementes", str(int(3 if optimize else seeds)),
+            "--largura", f"{width:g}", "--speed", f"{_number(c['speed']):g}"]
     if prova == 2:
-        argv += ["--raio-ilha", f"{_number(c['sim_island']):g}", "--largada-borda", f"{_number(c['sim_gap']):g}",
-                 "--saida", *(("1", "2", "3", "4") if c.get("sim_all_exits") else (str(int(c["exit_default"])),))]
+        argv += ["--raio-ilha", f"{_number(c['sim_island']):g}", "--largada-borda", f"{_number(c['start_gap']):g}"]
+        if optimize:
+            argv.append("--otimizar")
+        else:
+            argv += ["--saida", *(("1", "2", "3", "4") if c.get("sim_all_exits")
+                                  else (str(int(c["exit_default"])),))]
         if c.get("sim_hide_island"):
             argv.append("--sem-ilha")
         for key, target in COMPETITION_SIM_KEYS.items():
+            if key in COMPETITION_AUTO and _is_auto(c[key]):
+                continue
             value = c[key] if key == "count" else f"{_number(c[key]):g}"
             for name in (target if isinstance(target, tuple) else (target,)):
                 argv += ["--set", f"{name}={value}"]
@@ -2421,26 +2460,31 @@ class RsyncGUI(tk.Tk):
         self._comp_section(card, 4, "Pista (meça com a trena)")
         self._comp_field(card, 5, "Largura da faixa da rotatória", v["lane_width"], unit="m",
                          hint="0 = automático (0,9 m). Meça: a câmera quase nunca vê a ilha")
-        self._comp_section(card, 6, "Velocidade")
-        self._comp_field(card, 7, "Na rotatória", v["roundabout_speed"], unit="m/s")
-        self._comp_field(card, 8, "Ao entrar e ao sair", v["maneuver_speed"], unit="m/s")
-        self._comp_section(card, 9, "Entrada")
-        self._comp_field(card, 10, "Andar reto antes de virar", v["entry_straight"], unit="m",
-                         hint="carro mais longe da borda na largada → aumente")
-        self._comp_field(card, 11, "Quanto virar para entrar", v["entry_angle"], unit="°",
+        self._comp_field(card, 6, "Frente do carro até a borda", v["start_gap"], unit="m",
+                         hint="na largada, até a linha dos cones de fora. A reta da entrada sai daqui")
+        self._comp_field(card, 7, "Raio da ilha", v["sim_island"], unit="m",
+                         hint="do centro até os cones verdes; só o simulador usa")
+        self._comp_section(card, 8, "Velocidade")
+        self._comp_field(card, 9, "Na rotatória", v["roundabout_speed"], unit="m/s")
+        self._comp_field(card, 10, "Ao entrar e ao sair", v["maneuver_speed"], unit="m/s")
+        self._comp_section(card, 11, "Entrada  (🎯 Otimizar ajusta sozinho)")
+        self._comp_field(card, 12, "Andar reto antes de virar", v["entry_straight"], unit="m",
+                         values=("auto", "0", "0.05", "0.10", "0.20", "0.30", "0.40", "0.50"), editable=True,
+                         hint="auto = frente até a borda − 0,15 m")
+        self._comp_field(card, 13, "Quanto virar para entrar", v["entry_angle"], unit="°",
                          hint="bate na borda de fora → aumente; na ilha → diminua")
-        self._comp_field(card, 12, "Raio da curva de entrada", v["entry_radius"], unit="m")
-        self._comp_section(card, 13, "Saída")
-        self._comp_field(card, 14, "Antecipar a saída", v["exit_lead"], unit="m",
+        self._comp_field(card, 14, "Raio da curva de entrada", v["entry_radius"], unit="m")
+        self._comp_section(card, 15, "Saída")
+        self._comp_field(card, 16, "Antecipar a saída", v["exit_lead"], unit="m",
                          hint="bate no cone antes do acesso → diminua; passa do acesso → aumente")
-        self._comp_field(card, 15, "Raio da curva de saída", v["exit_radius"], unit="m",
+        self._comp_field(card, 17, "Raio da curva de saída", v["exit_radius"], unit="m",
                          hint="o mínimo do carro é ~1,1 m")
-        self._comp_field(card, 16, "Andar depois de sair", v["after_exit"], unit="m")
-        self._comp_section(card, 17, "Visão")
-        self._comp_field(card, 18, "Saturação mínima da faixa amarela", v["strip_sat"],
+        self._comp_field(card, 18, "Andar depois de sair", v["after_exit"], unit="m")
+        self._comp_section(card, 19, "Visão")
+        self._comp_field(card, 20, "Saturação mínima da faixa amarela", v["strip_sat"],
                          hint="0 a 255. A faixa não vira linha azul no vídeo → diminua")
         ttk.Checkbutton(card, text="Seguir o círculo ajustado (recomendado)", variable=v["circle"]).grid(
-            row=19, column=0, columnspan=3, sticky="w", pady=(6, 0))
+            row=21, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
         ########################################
         # Carro e visao: as MESMAS variaveis da aba Comandos
@@ -2500,20 +2544,28 @@ class RsyncGUI(tk.Tk):
         ########################################
         # Simulador com as medidas da pista
         card = self._comp_card(settings, "🧪 Simular no notebook",
-                               "Roda as provas no simulador com os ajustes acima e as medidas da pista real.")
-        self._comp_field(card, 1, "Largura da pista", v["sim_width"], unit="m")
+                               "Roda a prova no simulador com os ajustes e as medidas da pista acima.")
+        sim1 = self.comp_sim_prova1 = ttk.Frame(card)
+        sim1.columnconfigure(0, weight=1)
+        self._comp_field(sim1, 0, "Largura da pista", v["sim_width"], unit="m")
+        sim1.grid(row=1, column=0, columnspan=3, sticky="ew")
         sim2 = self.comp_sim_prova2 = ttk.Frame(card)
-        sim2.columnconfigure(0, weight=1)
-        self._comp_field(sim2, 0, "Raio da ilha", v["sim_island"], unit="m",
-                         hint="do centro da rotatória até os cones verdes")
-        self._comp_field(sim2, 1, "Frente do carro até a borda", v["sim_gap"], unit="m", hint="na largada")
         ttk.Checkbutton(sim2, text="Testar as 4 saídas", variable=v["sim_all_exits"]).grid(
-            row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+            row=0, column=0, sticky="w")
         ttk.Checkbutton(sim2, text="Câmera sem ver a ilha (pior caso)", variable=v["sim_hide_island"]).grid(
-            row=3, column=0, columnspan=3, sticky="w")
+            row=1, column=0, sticky="w")
         sim2.grid(row=2, column=0, columnspan=3, sticky="ew")
-        ttk.Button(card, text="🧪 Simular agora", command=self.simulate_competition).grid(
-            row=3, column=0, sticky="w", pady=(8, 0))
+        sim_buttons = ttk.Frame(card)
+        sim_buttons.grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        ttk.Button(sim_buttons, text="🧪 Simular agora", command=self.simulate_competition).pack(side="left")
+        self.comp_optimize_button = ttk.Button(sim_buttons, text="🎯 Otimizar para esta pista",
+                                               command=lambda: self.simulate_competition(optimize=True))
+        self.comp_optimize_button.pack(side="left", padx=(8, 0))
+        self.comp_optimize_hint = ttk.Label(
+            card, style="CompHint.TLabel", wraplength=440, justify="left",
+            text="Otimizar: ~20 s. Testa a entrada e a antecipação da saída nas 4 saídas com as medidas da "
+                 "pista e oferece aplicar os melhores valores.")
+        self.comp_optimize_hint.grid(row=4, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
         ########################################
         # Comando gerado
@@ -2623,10 +2675,13 @@ class RsyncGUI(tk.Tk):
                     frame.pack(fill="x", pady=(0, 10), before=self.comp_car_card)
             else:
                 frame.pack_forget()
+        for widget, show in ((self.comp_sim_prova1, prova == "1"), (self.comp_sim_prova2, prova == "2"),
+                             (self.comp_optimize_hint, prova == "2")):
+            widget.grid() if show else widget.grid_remove()
         if prova == "2":
-            self.comp_sim_prova2.grid()
+            self.comp_optimize_button.pack(side="left", padx=(8, 0))
         else:
-            self.comp_sim_prova2.grid_remove()
+            self.comp_optimize_button.pack_forget()
         if getattr(self, "_comp_shown_prova", None) != prova:
             self._comp_shown_prova = prova
             self.comp_prova_label.configure(text=COMPETITION_TITLES.get(prova, "").upper())
@@ -2695,21 +2750,23 @@ class RsyncGUI(tk.Tk):
         self.competition_log_write(f"▶ {command}", "gui")
         threading.Thread(target=self._run_remote_cmds, args=(targets, [command]), daemon=True).start()
 
-    def simulate_competition(self):
-        """Simulador local com os mesmos ajustes (tools/pista_competicao.py), no notebook."""
+    def simulate_competition(self, optimize=False):
+        """Simulador local com os mesmos ajustes (tools/pista_competicao.py), no notebook.
+        optimize: procura a entrada e a antecipacao da saida e oferece aplicar."""
         try:
-            argv = competition_sim_command(self.competition_options())
+            argv = competition_sim_command(self.competition_options(), optimize=optimize)
         except ValueError as error:
             messagebox.showerror("Campo inválido", str(error))
             return
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.competition_log_write("🧪 " + " ".join(shlex.quote(part) for part in argv[1:]), "gui")
-        self.comp_status_label.configure(text="Simulando no notebook…")
+        self.comp_status_label.configure(text="Otimizando para esta pista (~20 s)…" if optimize
+                                         else "Simulando no notebook…")
 
         def line_tag(line):
             if "FALHA" in line:
                 return "erro"
-            if COMPETITION_SIM_RE.search(line):
+            if COMPETITION_SIM_RE.search(line) or "RECOMENDADO" in line:
                 return "prova"
             return "ok" if ": OK" in line else None
 
@@ -2719,6 +2776,9 @@ class RsyncGUI(tk.Tk):
                                            text=True)
                 for line in process.stdout:
                     self.ui(self.competition_log_write, line, line_tag(line))
+                    best = parse_competition_best(line)
+                    if best:
+                        self.ui(self._offer_competition_best, *best)
                     match = COMPETITION_SIM_RE.search(line)
                     if match:
                         right, total, hits = match.groups()
@@ -2730,6 +2790,18 @@ class RsyncGUI(tk.Tk):
                 self.ui(self.competition_log_write, f"❌ simulador: {error}", "erro")
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _offer_competition_best(self, values, summary):
+        """Mostra a recomendacao do otimizador e aplica nos campos se o usuario aceitar."""
+        names = {"entry_straight": "Andar reto antes de virar", "entry_angle": "Quanto virar para entrar",
+                 "exit_lead": "Antecipar a saída"}
+        lines = "\n".join(f"• {names[key]}: {self.comp_vars[key].get()} → {value}" for key, value in values.items())
+        self.comp_status_label.configure(text=f"Otimizador: {summary}")
+        if messagebox.askyesno("Aplicar a recomendação?",
+                               f"No simulador, com as medidas desta pista: {summary}.\n\n{lines}\n\nAplicar?"):
+            for key, value in values.items():
+                self.comp_vars[key].set(value)
+            self.competition_log_write("🎯 recomendação aplicada nos campos", "ok")
 
     def _competition_line(self, name, clean_line):
         """Linhas da prova (main.py): fase, etapa, situacao e decisao no painel."""

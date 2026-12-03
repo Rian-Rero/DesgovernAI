@@ -1881,7 +1881,10 @@ def main():
                        help="Prova 2: largura da faixa da rotatoria (m; 0 = pela ilha ou 0.9)")
     prova.add_argument("--sem-circulo", action="store_true",
                        help="Prova 2: nao ajustar o circulo da rotatoria (so o seguidor de cones)")
-    prova.add_argument("--entrada-reta", type=float, metavar="M", help="Prova 2: reto antes de virar (m)")
+    prova.add_argument("--entrada-reta", type=float, metavar="M",
+                       help="Prova 2: reto antes de virar (m); padrao: pela --largada-borda")
+    prova.add_argument("--largada-borda", type=float, metavar="M",
+                       help="Prova 2: frente do carro ate a borda da rotatoria na largada (m, medir; padrao 0,25)")
     prova.add_argument("--entrada-raio", type=float, metavar="M", help="Prova 2: raio da curva de entrada (m)")
     prova.add_argument("--entrada-angulo", type=float, metavar="G", help="Prova 2: graus a direita na entrada")
     prova.add_argument("--saida-antecipa", type=float, metavar="M",
@@ -2046,6 +2049,7 @@ def main():
                 (args.largada_confirma, "start_clear_s", .05, 2., "--largada-confirma"),
                 (args.vel_rotatoria, "roundabout_speed", .2, 3., "--vel-rotatoria"),
                 (args.entrada_reta, "entry_straight_m", 0., 3., "--entrada-reta"),
+                (args.largada_borda, "start_gap_m", 0., 3., "--largada-borda"),
                 (args.entrada_raio, "entry_radius_m", .5, 5., "--entrada-raio"),
                 (args.entrada_angulo, "entry_turn_deg", 10., 120., "--entrada-angulo"),
                 (args.saida_antecipa, "exit_lead_m", -.5, 2., "--saida-antecipa"),

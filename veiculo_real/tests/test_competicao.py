@@ -283,6 +283,30 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual(result["exit"], 3)
 
 
+
+class EntryStraightTests(unittest.TestCase):
+    def test_entry_straight_follows_the_measured_start_gap(self):
+        from fva_car.competition import CompetitionSettings
+        self.assertAlmostEqual(CompetitionSettings(prova=2).entry_straight, .10)
+        self.assertAlmostEqual(CompetitionSettings(prova=2, start_gap_m=.6).entry_straight, .45)
+        self.assertAlmostEqual(CompetitionSettings(prova=2, start_gap_m=.05).entry_straight, 0.)
+        self.assertAlmostEqual(CompetitionSettings(prova=2, start_gap_m=.6, entry_straight_m=.2).entry_straight, .2)
+        with self.assertRaises(ValueError):
+            CompetitionSettings.from_value({"prova": 2, "start_gap_m": -1})
+
+    def test_simulator_optimizer_recommends_a_clean_setting(self):
+        import tools.pista_competicao as sim
+        lines = []
+        with patch.object(sim, "_evaluate", wraps=sim._evaluate) as evaluate:
+            best, row = sim.optimize({}, {"velocity_reference": 1.2},
+                                     dict(width=.9, island=.85, spacing=.42, gap=.25), seeds=1, workers=2,
+                                     log=lines.append)
+        self.assertEqual(evaluate.call_count, 2)
+        self.assertEqual(set(best), {"entry_straight_m", "entry_turn_deg", "exit_lead_m"})
+        self.assertEqual(row["right"], row["total"])
+        self.assertTrue(lines[-1].startswith("RECOMENDADO"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

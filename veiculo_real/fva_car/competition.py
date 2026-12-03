@@ -838,7 +838,8 @@ class CompetitionSettings:
     # Prova 2
     default_exit: int = 1        # sem placa vista ate entrar na rotatoria
     entry_speed: float = .6
-    entry_straight_m: float = .1    # andar reto antes de virar (simulador: frente a 0,25 m da borda na largada)
+    start_gap_m: float = .25        # frente do carro ate a borda de fora da rotatoria na largada (MEDIR)
+    entry_straight_m: float = -1.   # andar reto antes de virar; < 0 = auto: start_gap_m - 0,15 m
     entry_radius_m: float = 1.0     # raio da curva de entrada (direita)
     entry_turn_deg: float = 60.     # quanto virar a direita antes de seguir o circulo
     entry_from_model: bool = False  # entrada calculada pelo circulo ajustado de fora (experimental)
@@ -872,7 +873,18 @@ class CompetitionSettings:
             raise ValueError("default_exit deve ser 1, 2, 3 ou 4")
         if settings.count_mode not in ("faixa", "odometria", "ambos"):
             raise ValueError("count_mode deve ser faixa, odometria ou ambos")
+        if not 0. <= settings.start_gap_m <= 3.:
+            raise ValueError("start_gap_m deve estar entre 0 e 3 m")
         return settings
+
+    @property
+    def entry_straight(self):
+        """Reta antes de virar na entrada (m). Automatica: a manobra fixa (reta 0,10 m,
+        virar 60 graus com raio 1 m) foi ajustada com a frente do carro a 0,25 m da borda;
+        mais longe, anda a diferenca reto antes (simulador: 0,6 m da borda, 11 -> 0 toques)."""
+        if self.entry_straight_m >= 0.:
+            return self.entry_straight_m
+        return max(0., self.start_gap_m - .15)
 
 
 @dataclass
@@ -1076,8 +1088,8 @@ class CompetitionController:
                 entry = self._entry_plan(pose)
             if entry is not None:
                 self.entry_turn = entry[1]
-            reached = (entry[0] <= 0. if entry is not None else self.odometer >= s.entry_straight_m)
-            if reached or self.odometer >= max(s.entry_straight_m*4., 1.5):
+            reached = (entry[0] <= 0. if entry is not None else self.odometer >= s.entry_straight)
+            if reached or self.odometer >= max(s.entry_straight*4., 1.5):
                 if entry is not None:
                     messages.append(f"entrada pelo circulo (R fora {self.model.outer:.2f} m, ilha"
                                     f" {self.model.inner:.2f} m): virar {math.degrees(self.entry_turn):.0f} graus"
@@ -1090,7 +1102,7 @@ class CompetitionController:
             else:
                 # Mantem o rumo da largada (o carro sai alinhado no acesso).
                 steer = float(np.clip(-1.5*self.heading, -math.radians(8.), math.radians(8.)))
-                self.status = f"Entrada: reto ({self.odometer:.2f}/{s.entry_straight_m:.2f} m)"
+                self.status = f"Entrada: reto ({self.odometer:.2f}/{s.entry_straight:.2f} m)"
                 return CompetitionCommand(self.phase, override=(steer, s.entry_speed))
         if self.phase in ("ENTRADA_CURVA", "CIRCULANDO", "SAINDO"):
             if self.phase == "ENTRADA_CURVA":
