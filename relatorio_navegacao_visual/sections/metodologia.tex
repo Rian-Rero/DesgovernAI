@@ -1,0 +1,46 @@
+\section{Metodologia}
+
+\subsection{Detecção dos cones}
+A imagem RGB é convertida para HSV e segmentada nas faixas da \autoref{tab:parametros}. Cada componente conexa de cada cor é um candidato. Um cone em pé é mais alto que largo e ocupa cerca de metade do retângulo que o envolve. Por isso, só são aceitos blobs com altura de pelo menos 4 pixels, altura $\ge 0{,}8\times$ largura e preenchimento entre 0,3 e 0,9. Esse filtro elimina as zebras vermelhas e brancas do meio-fio, que aparecem como faixas baixas e largas. De cada cone aceito usa-se o centro da base, $(u,v)$: a coluna central e a linha mais baixa do blob.
+
+\subsection{Projeção no chão e mapa de cones}
+Com o modelo pinhole, $f=\max(W,H)/[2\tan(\theta/2)]\approx\SI{520}{px}$, o pixel define o raio $\mathbf r = R_c\,[\,(W/2-u)/f,\;(H/2-v)/f,\;1\,]^\top$ a partir do centro óptico $\mathbf c$. A interseção com o chão plano ($z=0$) é
+\begin{equation}
+\mathbf p = \mathbf c + \lambda\,\mathbf r,\qquad \lambda = -c_z/r_z .
+\end{equation}
+O pixel mais baixo enxerga a borda da base voltada para a câmera; por isso, $\mathbf p$ é deslocado de um raio da base ($\rho=\SI{0,055}{m}$) ao longo da direção de visada. Como na Parte 2, a pose da câmera vem do simulador (equivalente a odometria ideal), mas as posições dos cones vêm só dos pixels.
+
+O erro da projeção cresce com o quadrado da distância: um erro de um pixel na linha da base equivale a $\delta d\approx d^2\,\delta v/(f\,c_z)$, isto é, $\approx$\,\SI{0,1}{m} a \SI{5}{m}. Cada observação, até \SI{10}{m}, é associada ao cone de mesma cor mais próximo do mapa, se estiver a menos de \SI{0,5}{m}; caso contrário, cria um novo cone. A posição estimada é a média ponderada com peso $w_i=d_i^{-4}$ (inverso da variância), de modo que as leituras próximas dominam. Um cone só entra no corredor depois de três observações, o que filtra detecções espúrias isoladas.
+
+\subsection{Corredor central}
+\label{sec:corredor}
+O corredor é construído a partir dos cones \emph{percebidos}. Sobre todos eles é feita uma triangulação de Delaunay. As arestas que ligam cores opostas e medem de \SIrange{2,5}{5,5}{m} são pares de bordas, e o ponto médio de cada par é um nó do centro. Um triângulo com duas dessas arestas liga dois pares consecutivos, o que dá a sequência dos nós mesmo em curvas e perto de outros trechos da pista. A cadeia que contém o par mais próximo do carro é percorrida nos dois sentidos e orientada pela direção do veículo. Os nós são suavizados e interpolados por Catmull-Rom (pontos a cada \SI{8}{cm}). Desse caminho saem o erro lateral $e_y$ e o de orientação $e_\psi$ no eixo dianteiro, a curvatura $\kappa$ e a largura local, definidos como na Parte 2.
+
+\textbf{Trecho com uma só borda.} Nas curvas, os cones internos saem do campo de \ang{60} antes dos externos, e o corredor de pares termina cedo. Assim, quando uma fileira continua depois do último par, ela é seguida (passos menores que \SI{3,5}{m} e desvio menor que \ang{60}). Para cada cone $\mathbf b_i$ dessa fileira é sintetizado um cone virtual da outra cor, $\mathbf b_i^{*}=\mathbf b_i\pm w\,\hat{\mathbf n}_i$, em que $w$ é a largura mediana do trecho já pareado e $\hat{\mathbf n}_i$ a normal da fileira, apontando para dentro. Nenhum cone virtual é criado a menos de \SI{1,5}{m} de um cone real da outra cor. Os cones virtuais só servem para construir o caminho e não entram no mapa.
+
+\subsection{Controle lateral e de velocidade}
+O esterçamento é o Stanley da Parte 2~\cite{hoffmann2007stanley}, com antecipação da curvatura do corredor:
+\begin{equation}
+\delta = \mathrm{sat}_{\pm\delta_{max}}\!\left[e_\psi + \arctan(L\kappa) + \arctan\!\frac{k\,e_y}{v_s+|v|}\right],
+\end{equation}
+com $L=\SI{0,302}{m}$. A referência de velocidade do PI da Parte 1 é limitada pela curva, pelo erro e pelo comprimento $s_{r}$ do corredor já percebido à frente do carro:
+\begin{equation}
+v_{ref}=\min\!\Big\{v^{*},\ \max\!\big[v_{min},\ \min\!\big(\sqrt{a_{lat}/|\kappa|},\ v^{*}/(1+2|e_y|+|e_\psi|)\big)\big],\ \max\!\big[v_{min},\ \sqrt{2a_f(s_r-0{,}5)}\big]\Big\}.
+\end{equation}
+O último termo garante que o carro sempre consegue parar dentro do trecho que já viu. Sem corredor (antes do primeiro par ou depois do último), o carro mantém a última direção do caminho a $v_{min}$ por no máximo \SI{4}{m}; depois disso, a missão é encerrada com falha.
+
+\subsection{Leitura do ArUco, parada e beep}
+O detector do OpenCV (dicionário 5$\times$5\_100) roda em todo quadro~\cite{opencv}. Só valem os IDs de 0 a 24 (Fig.~3 do enunciado). A distância é estimada pelo lado vertical médio do marcador em pixels, $\bar s$, que não encolhe quando a placa é vista de lado: $d=f\,\ell/\bar s$, com $\ell=\SI{0,30}{m}$. Leituras a mais de \SI{5}{m} são ignoradas, pois de longe a placa aparece por outros trechos da pista. O ID é confirmado quando aparece em 3 dos últimos 5 quadros. A partir daí, o carro segue o corredor com $v_{ref}\le\max[0{,}25;\ \sqrt{2a_f(d-d_p)}]$, com $d_p=\SI{1,2}{m}$. Se a placa sair da imagem, $d$ continua sendo atualizado pela odometria. Com $d\le d_p$, a referência é zerada e o PI freia. Quando $|v|<\SI{0,05}{m/s}$, o carro emite o beep e registra o ID lido.
+
+\subsection{Ensaios e métricas}
+Foram feitos dois grupos de ensaios. (i) \emph{Leitura isolada:} cada um dos 25 IDs, com o carro parado de frente para a placa a 1,6, 3,1 e \SI{4,6}{m}. (ii) \emph{Percurso completo:} da largada, em $(2,\,-8{,}43)$ com orientação $+x$, até a parada no ArUco, com $v^*=1{,}0$, 1,5, 2,0 e \SI{2,5}{m/s} e um ID diferente em cada ensaio (7, 19, 4 e 22, sorteados). As métricas são:
+\begin{itemize}
+    \item ID lido e distância de parada;
+    \item tempo até a chegada e velocidade média;
+    \item erro lateral verdadeiro, medido em relação ao centro construído com os cones reais da cena;
+    \item folga mínima;
+    \item fração do tempo com corredor válido;
+    \item precisão do mapa: cones mapeados a menos de \SI{0,5}{m} de um cone real;
+    \item revocação do mapa: cones a menos de \SI{4}{m} da trajetória que entraram no mapa;
+    \item erro de posição dos cones mapeados.
+\end{itemize}

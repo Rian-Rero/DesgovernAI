@@ -1,0 +1,7 @@
+*.aux
+*.bbl
+*.blg
+*.out
+*.log
+*.toc
+main.pdf

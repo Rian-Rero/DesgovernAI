@@ -1,0 +1,64 @@
+\documentclass[12pt]{article}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% ARQUIVOS RELACIONADOS INCLUIDOS
+
+% pacotes customizados
+\input{resources/packages.tex}
+
+% comandos customizados
+\input{resources/custom_commands.tex}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% PARAMETROS DO DOCUMENTO
+
+% titulo do documento
+\titulo{Navegação Visual do Carrinho}
+
+% subtitulo do documento
+\subtitulo{Detecção de Cones, Corredor Central e Parada no ArUco em Simulação e no Veículo Real}
+
+% adicione a descricao do trabalho que aparece na contra-capa
+\descricao{Relatório técnico apresentado como requisito de avaliação da disciplina Fundamentos de Veículos Autônomos da Universidade Federal de Minas Gerais. O carrinho percorre a pista de cones do CoppeliaSim usando somente a câmera embarcada: os cones vermelhos e verdes são segmentados, projetados no chão e acumulados num mapa, do qual se extrai o centro do corredor seguido pelo Stanley da Parte 2 com o PI de velocidade da Parte 1. No fim do percurso, um marcador ArUco é lido; o carro para e emite um beep. A validação no veículo real usa voltas gravadas numa pista de cones com placa ArUco.}
+
+% nome dos autores. Separe-os por '\\'
+\autores{João Henrique Menezes Oliveira -- 2022055122 \\ Lara Strutz Carvalho -- 2023039325 \\ Leonardo Carlos Maciel Corrêa -- 2020035817 \\ Rian Rero Lopes Jericó Vieira -- 2023039473}
+
+% departamento
+\departamento{Departamento de Engenharia Eletrônica (DELT)}
+
+% professor
+\professor{Armando Alves Neto e Leonardo Amaral Mozelli}
+
+% codigo da disciplina
+\disciplina{ENG075}
+
+% turma
+\turma{TFVA}
+
+% data do documento
+\data{3 de dezembro de 2026}
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% INICIO DO DOCUMENTO
+\begin{document}
+
+\input{resources/front_page.tex}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\input{sections/introducao}
+\input{sections/arquitetura}
+\input{sections/metodologia}
+\input{sections/resultados}
+\input{sections/discussao}
+\input{sections/conclusao}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% bibliografia
+\nocite{*}
+\bibliographystyle{unsrt}
+\bibliography{resources/bibliografia}
+
+\end{document}

@@ -16,7 +16,7 @@ class ConeCenterPath:
     A adjacencia preserva a sequencia da pista em curvas e perto de outros
     ramos. Cada triangulo de duas cores liga exatamente dois pares de bordas.
     """
-    def __init__(self, red, green, position, forward):
+    def __init__(self, red, green, position, forward, min_pairs=4):
         from matplotlib.tri import Triangulation
 
         points = np.vstack((red, green))
@@ -41,20 +41,29 @@ class ConeCenterPath:
         if not adjacency:
             raise ValueError('Nao foi possivel construir um corredor entre os cones.')
         start = min(adjacency, key=lambda e: np.linalg.norm(centers[e]-np.asarray(position)[:2]))
-        previous, current, sequence = None, start, []
-        while current not in sequence:
-            sequence.append(current)
-            options = adjacency[current] - {previous}
-            if not options:
-                break
-            if previous is None:
-                following = max(options, key=lambda e: np.dot(
-                    centers[e]-centers[current], np.asarray(forward)[:2]))
-            else:
-                following = next(iter(options))
-            previous, current = current, following
-        self.closed = current == start
-        if len(sequence) < 4:
+        direction = np.asarray(forward, dtype=float)[:2]
+
+        def walk(following):
+            previous, current, chain = start, following, [start]
+            while current not in chain:
+                chain.append(current)
+                options = adjacency[current] - {previous}
+                if not options:
+                    break
+                previous, current = current, next(iter(options))
+            return chain, current == start
+
+        options = sorted(adjacency[start], key=lambda e: -np.dot(centers[e]-centers[start], direction))
+        sequence, self.closed = walk(options[0]) if options else ([start], False)
+        if not self.closed and len(options) > 1:
+            # Cadeia inteira que contem o par mais proximo: atras + a frente.
+            behind, _ = walk(options[1])
+            sequence = behind[:0:-1] + sequence
+        elif not self.closed and len(options) == 1 and np.dot(
+                centers[options[0]]-centers[start], direction) < 0:
+            # O par mais proximo e o ultimo a frente: a cadeia fica toda atras.
+            sequence = sequence[::-1]
+        if len(sequence) < min_pairs:
             raise ValueError('Corredor muito curto ou desconectado.')
         nodes = np.asarray([centers[e] for e in sequence])
         node_widths = np.asarray([widths[e] for e in sequence])
@@ -82,16 +91,16 @@ class ConeCenterPath:
             dense_width.append(node_widths[-1])
         self.points = np.asarray(dense)
         self.widths = np.asarray(dense_width)
-        self.index = 0
+        # Comeca no ponto mais proximo: a cadeia pode incluir pares atras do carro.
+        self.index = int(np.argmin(np.sum((self.points-np.asarray(position)[:2])**2, axis=1)))
 
     def errors(self, front, forward):
         # Busca local na sequencia, impedindo saltos para uma pista vizinha.
         n = len(self.points)
         indices = np.arange(self.index-30, self.index+150)
         indices = indices % n if self.closed else indices[(indices >= 0) & (indices < n)]
-        following = (indices+1) % n
-        if not self.closed:
-            following = np.minimum(following, n-1)
+        # Caminho aberto: o ultimo ponto nao se liga ao primeiro.
+        following = (indices+1) % n if self.closed else np.minimum(indices+1, n-1)
         a, b = self.points[indices], self.points[following]
         delta = b-a
         length2 = np.sum(delta*delta, axis=1)
@@ -120,26 +129,31 @@ class ConeCenterPath:
         return (lateral, heading, float(self.widths[self.index]), float(curvature)) if valid else None
 
 
+def scene_cones(sim):
+    """Posicoes (x, y) verdadeiras dos cones vermelhos e verdes da cena."""
+    red, green = [], []
+    for handle in sim.getObjectsInTree(sim.handle_scene, sim.object_shape_type, 0):
+        alias = sim.getObjectAlias(handle).lower()
+        if 'cone' not in alias:
+            continue
+        if 'vermelho' in alias:
+            destination = red
+        elif 'verde' in alias:
+            destination = green
+        else:
+            color = sim.getShapeColor(handle, None, sim.colorcomponent_ambient_diffuse)
+            if len(color) == 2 and isinstance(color[1], (list, tuple)):
+                color = color[1]  # API retorna (resultado, RGB)
+            destination = red if color[0] > color[1] else green
+        destination.append(sim.getObjectPosition(handle, -1)[:2])
+    return (np.unique(np.asarray(red).reshape(-1, 2), axis=0),
+            np.unique(np.asarray(green).reshape(-1, 2), axis=0))
+
+
 class ConeCenterFollower:
     def __init__(self, car):
         sim = car.sim
-        red, green = [], []
-        for handle in sim.getObjectsInTree(sim.handle_scene, sim.object_shape_type, 0):
-            alias = sim.getObjectAlias(handle).lower()
-            if 'cone' not in alias:
-                continue
-            if 'vermelho' in alias:
-                destination = red
-            elif 'verde' in alias:
-                destination = green
-            else:
-                color = sim.getShapeColor(handle, None, sim.colorcomponent_ambient_diffuse)
-                if len(color) == 2 and isinstance(color[1], (list, tuple)):
-                    color = color[1]  # API retorna (resultado, RGB)
-                destination = red if color[0] > color[1] else green
-            destination.append(sim.getObjectPosition(handle, -1)[:2])
-        self.red = np.unique(np.asarray(red).reshape(-1, 2), axis=0)
-        self.green = np.unique(np.asarray(green).reshape(-1, 2), axis=0)
+        self.red, self.green = scene_cones(sim)
         if min(len(self.red), len(self.green)) < 3:
             raise ValueError('A cena precisa de cones vermelhos e verdes identificados pelos nomes ou cores.')
         self.front_local = (np.asarray(sim.getObjectPosition(car.steerL, car.robot))

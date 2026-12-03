@@ -48,6 +48,33 @@ class ConeCenterTests(unittest.TestCase):
                     self.assertEqual(math.copysign(1., curvature), sign)
             self.assertLess(max(abs(np.asarray(tail))), .12)
 
+    def test_partial_map_keeps_direction_of_travel(self):
+        # Mapa parcial (navegacao visual): o par mais proximo pode ser o ultimo
+        # visto; a cadeia nao pode ser percorrida de tras para frente.
+        x = np.arange(0., 9., 2.)
+        red = np.column_stack((x, np.full(len(x), 2.)))
+        green = np.column_stack((x, np.full(len(x), -2.)))
+        for position in ([7.9, 0.], [4.1, 0.], [-.5, 0.]):
+            path = ConeCenterPath(red, green, position, [1, 0], min_pairs=2)
+            self.assertGreater(path.points[-1][0], path.points[0][0])
+            errors = path.errors([min(position[0], 7.5), 0.], [1, 0])
+            self.assertIsNotNone(errors)
+            self.assertAlmostEqual(errors[1], 0., places=8)
+        with self.assertRaises(ValueError):
+            ConeCenterPath(red[:1], green[:1], [0, 0], [1, 0], min_pairs=2)
+
+    def test_short_open_path_does_not_close_on_itself(self):
+        # O ultimo ponto nao pode formar segmento com o primeiro (bug: indice
+        # saltava para o fim e o corredor ficava invalido no meio da reta).
+        x = np.arange(0., 11., 2.)
+        red = np.column_stack((x, np.full(len(x), 2.)))
+        green = np.column_stack((x, np.full(len(x), -2.)))
+        path = ConeCenterPath(red, green, [.6, 0.], [1, 0], min_pairs=2)
+        for front in np.arange(.6, 9., .1):
+            errors = path.errors([front, 0.], [1, 0])
+            self.assertIsNotNone(errors)
+            self.assertAlmostEqual(path.points[path.index][0], front, delta=.1)
+
     def test_neighbor_lane_does_not_move_straight_center(self):
         x = np.arange(-10., 40., 2.)
         red = np.vstack((np.column_stack((x, np.full(len(x), 2.))),

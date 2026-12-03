@@ -1,0 +1,29 @@
+\section{Plataformas e Arquitetura do Sistema}
+
+Os ensaios foram realizados no CoppeliaSim 4.10, na cena \texttt{simulador\_cones.ttt}, com passo de \SI{50}{ms}. A pista tem 78 cones (35 vermelhos e 43 verdes, base de \SI{0,11}{m} e altura de \SI{0,18}{m}), que formam um corredor de \SIrange{3,5}{5}{m} de largura. O percurso da largada até a chegada (Fig.~2 do enunciado) tem $\approx$\,\SI{75}{m}: uma reta de \SI{18}{m}, uma curva à esquerda que leva a uma diagonal, a volta pela parte de cima da pista e a descida até a chegada, no sentido $-y$ (\autoref{fig:mapa}). Na cena, os cones são estáticos e não colidem; por isso, os toques foram avaliados pela geometria: a folga é a menor distância entre o retângulo do carro ($0{,}46\times0{,}35$\,m) e a borda dos cones.
+
+A câmera é perspectiva, de $600\times400$ pixels e abertura de \ang{60}, a \SI{0,34}{m} do chão e inclinada \ang{\approx 10} para baixo. Com essa abertura, os cones do lado de dentro de uma curva saem do campo de visão antes dos de fora, o que influenciou o projeto do corredor (Seção~\ref{sec:corredor}). A cena não contém ArUco. O script de ensaio cria uma placa (plano texturizado, marcador de \SI{0,30}{m} com borda branca) \SI{2}{m} depois do último par de cones, com o centro a \SI{0,30}{m} do chão e de frente para o carro que chega, e a remove no final; a cena nunca é salva.
+
+A \autoref{tab:parametros} resume os parâmetros. A cadeia de visão e a lógica de missão estão em \texttt{fva\_car/cone\_vision.py}; o corredor, em \texttt{fva\_car/cones.py}; o laço de ensaio, em \texttt{navegacao\_visual.py}. O laço tem cinco etapas a cada passo: imagem $\rightarrow$ detecção dos cones $\rightarrow$ projeção no chão e mapa $\rightarrow$ corredor central $\rightarrow$ Stanley e PI de velocidade, com a leitura do ArUco em paralelo à navegação.
+
+\begin{table}[H]
+\centering
+\caption{Parâmetros da navegação visual no simulador.}
+\label{tab:parametros}
+\footnotesize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X >{\raggedleft\arraybackslash}p{0.43\textwidth}}
+\toprule
+Parâmetro & Valor \\
+\midrule
+Segmentação HSV (OpenCV): vermelho / verde & $H\le8$ ou $H\ge172$ / $45\le H\le80$; $S\ge120$, $V\ge60$ \\
+Forma do blob: altura mínima / altura$\,\ge\,$largura / preenchimento & 4 px / $0{,}8\times$ / 0,3--0,9 \\
+Mapa: alcance / portão de associação / confirmação & \SI{10}{m} / \SI{0,5}{m} / 3 observações \\
+Corredor: largura aceita para um par de cores opostas & \SIrange{2,5}{5,5}{m} \\
+Stanley: ganho $k$ / suavização $v_s$ / esterçamento e taxa máximos & \num{1,5} / \SI{0,5}{m/s} / \ang{20}, \SI{40}{\degree/s} \\
+Velocidade: $a_{lat}$ / desaceleração de projeto $a_f$ / mínima & \SI{0,6}{m/s^2} / \SI{0,8}{m/s^2} / \SI{0,4}{m/s} \\
+ArUco: dicionário / IDs aceitos / alcance / confirmação & 5$\times$5\_100 / 0--24 / \SI{5}{m} / 3 de 5 quadros \\
+Parada: distância câmera--placa & \SI{1,2}{m} \\
+Controle longitudinal (Parte 1) & PI, $k_p=4$, $k_i=2$ \\
+\bottomrule
+\end{tabularx}
+\end{table}

@@ -1,0 +1,110 @@
+\section{Resultados}
+
+\subsection{Leitura dos 25 marcadores}
+Com o carro parado de frente para a placa, os 25 IDs foram lidos corretamente nas três distâncias (75 de 75 leituras), sem nenhum ID trocado (\autoref{tab:ids}). A distância estimada pelo tamanho do marcador errou no máximo \SI{2,6}{cm}. No percurso, a mesma leitura, a até \SI{5}{m}, confirmou o ID com a placa a \SIrange{4,7}{4,8}{m} do eixo dianteiro, de \SI{6,5}{s} (a \SI{1,0}{m/s}) a \SI{3,5}{s} (a \SI{2,5}{m/s}) antes da parada.
+
+\begin{table}[H]
+\centering
+\caption{Leitura isolada dos 25 IDs com o carro parado diante da placa.}
+\label{tab:ids}
+\small
+\begin{tabular}{cccc}
+\toprule
+Distância câmera--placa (m) & IDs corretos & IDs trocados & Erro da distância estimada (cm) \\
+\midrule
+1,6 & 25/25 & 0 & 2,6 \\
+3,1 & 25/25 & 0 & 1,4 \\
+4,6 & 25/25 & 0 & 1,5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Percurso completo no simulador}
+O carro completou o percurso, leu o ID certo, parou e emitiu o beep nas quatro velocidades (\autoref{tab:sim}). Nenhum cone foi tocado: a folga mínima entre a carroceria e os cones ficou acima de \SI{1}{m}. A \autoref{fig:mapa} mostra o mapa percebido sobre os cones reais e as quatro trajetórias, praticamente sobrepostas. A \autoref{fig:cadeia} mostra a detecção dos cones e a leitura da placa, e a \autoref{fig:tempo} mostra a velocidade, o erro lateral verdadeiro e a distância até a placa nos ensaios a 1,0 e \SI{2,5}{m/s}.
+
+\begin{table}[H]
+\centering
+\caption{Percurso largada $\rightarrow$ ArUco no simulador. Erro lateral verdadeiro em relação ao centro calculado com os cones reais; parada medida do eixo dianteiro à placa.}
+\label{tab:sim}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+$v^*$ (m/s) & 1,0 & 1,5 & 2,0 & 2,5 \\
+\midrule
+ID real / lido & 7 / 7 & 19 / 19 & 4 / 4 & 22 / 22 \\
+Tempo até a chegada (s) / velocidade média (m/s) & 84,3 / 0,91 & 57,4 / 1,33 & 45,2 / 1,69 & 39,3 / 1,94 \\
+Erro lateral RMS / máximo (cm) & 4,9 / 22 & 6,0 / 25 & 6,4 / 26 & 10,0 / 34 \\
+Folga mínima até os cones (m) / cones tocados & 1,34 / 0 & 1,31 / 0 & 1,29 / 0 & 1,05 / 0 \\
+Amostras com corredor válido & 95,7\% & 94,3\% & 94,0\% & 93,3\% \\
+Cones mapeados / precisão / revocação & 75 / 100\% / 96\% & 75 / 100\% / 96\% & 75 / 100\% / 96\% & 73 / 100\% / 94\% \\
+Erro de posição dos cones, médio / máximo (cm) & 5,9 / 17 & 6,0 / 24 & 6,1 / 24 & 5,8 / 19 \\
+Placa ao confirmar o ID / ao parar (m) & 4,81 / 1,06 & 4,75 / 1,05 & 4,75 / 1,08 & 4,79 / 1,07 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+A \SI{2,5}{m/s}, a velocidade média foi de \SI{1,94}{m/s}: a referência caiu nas curvas (\autoref{fig:tempo}) pelo limite $\sqrt{a_{lat}/|\kappa|}$ e, nas curvas fechadas, também pelo comprimento do corredor percebido. Os maiores erros ocorreram nas duas curvas fechadas da parte de cima: na saída da curva do canto superior direito (\SIrange{22}{26}{cm} de 1,0 a \SI{2,0}{m/s}) e, a \SI{2,5}{m/s}, na entrada do grampo do canto superior esquerdo (\SI{34}{cm}; raio de $\approx$\,\SI{2}{m} no centro). A precisão do mapa foi de 100\% em todos os ensaios: nenhum blob espúrio (meio-fio, faixa amarela, placa) foi confirmado como cone. Os cones não mapeados são do lado de dentro das curvas, que saem do campo de visão antes de chegarem a \SI{10}{m}. Nesses trechos, o corredor usou cones virtuais da borda externa (até 6 por reconstrução). Numa versão anterior, que descartava cones virtuais a menos de \SI{1,5}{m} de um cone real, todos os virtuais do grampo eram descartados por caírem perto da ponta da ilha (o único cone interno). O caminho terminava antes da curva, e o carro seguia reto a 2,0 e \SI{2,5}{m/s}. As amostras sem corredor válido (\SIrange{4}{7}{\%}) estão quase todas depois do último par de cones: nos $\approx$\,\SI{2}{m} finais até a placa, com o carro mantendo a direção do corredor, e no segundo em que ele fica parado depois do beep.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\textwidth]{imgs/fig_mapa.png}
+\caption{Cones da cena (círculos), mapa construído pela câmera a \SI{1,5}{m/s} (pontos) e trajetórias do eixo dianteiro nas quatro velocidades. Os cones vazios nunca foram vistos dentro do alcance: estão do lado de dentro das curvas ou atrás da largada.}
+\label{fig:mapa}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{imgs/fig_cadeia.png}
+\caption{Faixa do horizonte da câmera: (a) blobs aceitos como cones na reta inicial, com a base usada na projeção; as zebras do meio-fio, à esquerda, são rejeitadas pela forma; (b) ArUco ID 19 confirmado a $\approx$\,\SI{4,7}{m}, durante o percurso a \SI{1,5}{m/s}.}
+\label{fig:cadeia}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{imgs/fig_tempo.png}
+\caption{Percursos a 1,0 e \SI{2,5}{m/s}: velocidade medida e referência limitada pela curva, pelo erro e pelo corredor percebido; erro lateral verdadeiro; distância até a placa estimada pelo ArUco (linhas verticais: parada e beep).}
+\label{fig:tempo}
+\end{figure}
+
+\subsection{Validação no veículo real}
+No carrinho físico, a navegação por cones e a parada no ArUco foram testadas numa pista de cones montada num corredor, com uma placa de PARE (ArUco ID 1, marcador de \SI{10}{cm}) ao lado da pista. A cadeia segue as mesmas etapas do simulador, adaptadas ao hardware:
+\begin{itemize}
+    \item a imagem de $640\times480$ é processada em $320\times240$;
+    \item os cones são segmentados em HSV, validados pela forma triangular e confirmados por uma rede classificadora;
+    \item as bases são projetadas por uma homografia calibrada a partir do eixo dianteiro;
+    \item um estimador de corredor usa as duas bordas, uma só borda ou a memória do corredor por odometria;
+    \item o esterçamento é calculado pelo mesmo Stanley;
+    \item o ArUco é lido pela função da API da câmera (\texttt{detect\_aruco}, 5$\times$5\_100);
+    \item confirmada a placa, a velocidade segue um perfil de frenagem até a parada; o buzzer emite um bipe longo e o carro segue sozinho depois de \SI{5}{s}.
+\end{itemize}
+O detector foi avaliado contra rótulos humanos em quadros gravados. Dos candidatos que aceitou, 94,8\% eram cones (2532 verdadeiros positivos e 140 falsos positivos), e ele encontrou 75,0\% dos cones rotulados (842 perdidos).
+
+Foram analisadas as 19 voltas de 01/12/2026 em que a placa foi confirmada (\autoref{tab:real}). A placa foi confirmada nas 19, em média a \SI{3,8}{m} e com o carro a \SI{1,55}{m/s}. Em todas, o carro parou, emitiu o bipe e retomou a volta depois da espera. Ao parar, a distância restante até o ponto de parada estimada pelo carro foi de \SI{0,44}{m} em média. Numa das voltas, o carro passou \SI{0,30}{m} do ponto de parada. A visão rodou a \SIrange{11}{18}{quadros/s}, com detecção de \SI{57}{ms} e idade mediana da imagem de \SI{0,23}{s} ao chegar ao controle. O corredor foi estimado com as duas bordas em 49\% das amostras, só com a borda externa em 36\%, com uma borda numa reta em 8\% e pela memória em 4\%. A \autoref{fig:real} mostra uma volta típica.
+
+\begin{table}[H]
+\centering
+\caption{Voltas do carrinho real com a placa ArUco (19 voltas, 01/12/2026): média [mínimo -- máximo].}
+\label{tab:real}
+\small
+\begin{tabular}{lc}
+\toprule
+Métrica & Valor \\
+\midrule
+Distância percorrida (m) / tempo ativo (s) & 20,3 [7,5 -- 25,2] / 20,1 [8,3 -- 31,8] \\
+Velocidade média em movimento / máxima (m/s) & 1,10 [0,82 -- 1,22] / 1,81 [1,02 -- 2,31] \\
+Amostras com referência de cones válida & 91\% [74 -- 100\%] \\
+Placa confirmada / distância na confirmação (m) & 19/19 / 3,77 [1,66 -- 4,90] \\
+Velocidade na confirmação (m/s) / tempo até parar (s) & 1,55 [0,91 -- 1,93] / 3,3 [1,3 -- 5,2] \\
+Distância restante estimada ao parar (m) & 0,44 [$-$0,30 -- 0,93] \\
+Parou, bipou e retomou após a espera & 19/19 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\textwidth]{imgs/fig_real.png}
+\caption{Volta do carrinho real com a placa de PARE: velocidade medida e referência; cones vermelhos e verdes detectados por quadro; distância estimada até o ponto de parada e estados da missão ArUco (aproximando, parado com bipe, saindo). Após a saída, aos \SI{26}{s}, a volta terminou por uma parada do ultrassom diante de um cone.}
+\label{fig:real}
+\end{figure}

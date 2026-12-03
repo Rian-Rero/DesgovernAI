@@ -1,0 +1,14 @@
+\makeatletter
+% Cabeçalho compacto (sem capa, contracapa ou sumário) para respeitar o
+% limite de 10 páginas do enunciado.
+\begin{center}
+{\small UNIVERSIDADE FEDERAL DE MINAS GERAIS \;|\; Escola de Engenharia \;|\; \@departamento\par}
+\vspace{2mm}
+{\Large\bfseries \@titulo\par}\vspace{1mm}
+{\normalsize \@subtitulo\par}\vspace{2mm}
+{\small \@autores\par}\vspace{1mm}
+{\small \textbf{Disciplina:} \@disciplina\ \textbf{Turma:} \@turma\ \;|\; \textbf{Professores:} \@professor\ \;|\; \@data\par}
+\end{center}
+\vspace{-2mm}\hrule\vspace{3mm}
+\makeatother
+\pagestyle{plain}

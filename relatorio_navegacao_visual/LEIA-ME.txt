@@ -1,0 +1,99 @@
+FUNDAMENTOS DE VEÍCULOS AUTÔNOMOS - PARTE 3: NAVEGAÇÃO VISUAL
+Grupo: João Henrique M. Oliveira, Lara Strutz Carvalho, Leonardo C. M. Corrêa,
+       Rian Rero L. J. Vieira
+Repositório: https://github.com/Rian-Rero/DesgovernAI
+
+CONTEÚDO DO ZIP
+  Relatorio_Navegacao_Visual.pdf   relatório
+  LEIA-ME.txt                      este arquivo
+  codigos/simulador/               navegação visual entre cones + ArUco no CoppeliaSim
+  codigos/veiculo_real/            software do carrinho real (cones + ArUco) e voltas usadas
+
+Os dados brutos do simulador não estão no zip. Eles são regenerados pelos passos abaixo.
+
+
+1) ARQUIVOS PRINCIPAIS (codigos/simulador/)
+   fva_car/cone_vision.py .... cadeia de visão e missão da Parte 3:
+                               detect_cones (HSV + filtro de forma), ground_rays e
+                               cone_ground_points (projeção da base no chão),
+                               ConeLandmarkMap (mapa de cones, média ponderada 1/d^4),
+                               border_extension/corridor_path (trecho de uma borda),
+                               ArucoReader (DICT_5X5_100, IDs 0-24, distância pelo
+                               tamanho), VisionConeNavigator (Stanley + PI, parada
+                               e beep após identificar o ArUco)
+   fva_car/cones.py .......... ConeCenterPath: corredor central por triangulação de
+                               Delaunay entre cones de cores opostas
+   fva_car/lateral.py ........ Stanley e limite de velocidade em curva (Parte 2)
+   fva_car/car.py ............ interface com o CoppeliaSim, PI longitudinal (Parte 1)
+                               e beep
+   navegacao_visual.py ....... UM percurso: largada -> ArUco. Cria a placa ArUco na
+                               chegada (a cena não tem), avalia com a verdade da cena
+                               e remove a placa no final
+   ensaios/campanha_visual.py  TODOS os ensaios do relatório (25 IDs + 4 velocidades)
+   ensaios/figuras_visual.py . figuras e tabelas (metricas_*.csv) a partir dos logs
+   tests/test_cone_vision.py . testes da detecção, projeção, mapa, corredor de uma
+                               borda e leitura do ArUco
+   tests/test_cone_center.py . testes do corredor central
+   main.py ................... parâmetros comuns (sinal do esterçamento etc.)
+
+
+2) REQUISITOS
+   - CoppeliaSim 4.10 (versão Edu) e a cena simulador_cones.ttt, em
+     simulador/coppeliasim/ do repositório do projeto. A cena não está no zip.
+   - Python 3.12 com: numpy, matplotlib, opencv-python (>= 4.7, com cv2.aruco) e
+     coppeliasim-zmqremoteapi-client
+       pip install numpy matplotlib opencv-python coppeliasim-zmqremoteapi-client
+   Todos os comandos abaixo são executados dentro da pasta codigos/.
+
+
+3) REPRODUZIR OS RESULTADOS DO SIMULADOR
+   a) Abrir o CoppeliaSim com a cena e a simulação parada. A câmera só renderiza com
+      janela (pode ficar oculta com -h); no modo -H ela devolve uma imagem uniforme:
+        QT_QPA_PLATFORM=xcb /opt/CoppeliaSim/coppeliaSim.sh -h simulador_cones.ttt
+      Em segundo plano, mantenha a entrada padrão aberta, senão o CoppeliaSim fecha:
+        tail -f /dev/null | QT_QPA_PLATFORM=xcb /opt/CoppeliaSim/coppeliaSim.sh -h simulador_cones.ttt
+
+   b) Um percurso isolado (ID do ArUco de 0 a 24):
+        python simulador/navegacao_visual.py --vref 1.5 --aruco-id 7
+      Opções: --marcador (lado do marcador, m), --parada (distância de parada, m),
+      --ganho (Stanley k), --pose X Y YAW, --ts, --port, --sem-beep.
+      Saída: logs/navegacao_visual/<data>/car.csv, mapa.csv, resumo.json e quadros
+      da câmera (camera_*.png, camera_aruco.png). O beep é o caractere BEL do terminal.
+
+   c) Todos os ensaios (Tabelas 2 e 3). Ensaios concluídos são pulados; --refazer repete:
+        python simulador/ensaios/campanha_visual.py --grupo ids          (25 IDs, ~2 min)
+        python simulador/ensaios/campanha_visual.py --grupo velocidade   (4 percursos, ~4 min)
+      Os dados vão para simulador/ensaios/dados/visual_20261203/.
+
+   d) Figuras e tabelas (Figuras 1 a 4; valores em figuras/metricas_*.csv):
+        python simulador/ensaios/figuras_visual.py --saida figuras
+
+   e) Testes unitários:
+        python -m unittest discover -s simulador/tests -v
+
+   Observações:
+   - A cena nunca é salva. O carro é reposicionado na largada (2,0; -8,43) e a pose
+     original é restaurada no final; a placa ArUco é criada e removida pelo script.
+   - As posições verdadeiras dos cones são lidas da cena SOMENTE para avaliar
+     (erro lateral verdadeiro, folga até os cones, precisão do mapa). O controlador
+     usa apenas a imagem; a pose da câmera vem do simulador (odometria ideal), como
+     na Parte 2.
+
+
+4) CARRINHO REAL (codigos/veiculo_real/)
+   - Navegação por cones com parada no ArUco (executar no Raspberry Pi do carrinho):
+       python3 veiculo_real/main.py --navigation cones --speed 1.0 --stream 8080
+     A placa de PARE é o ArUco ID 1 (DICT_5X5_100, marcador de 10 cm), configurada
+     em parameters["aruco"] de veiculo_real/main.py; o carro para, emite um bipe
+     longo pelo buzzer e segue depois de 5 s. Detalhes em veiculo_real/README_cones.md.
+     A calibração da câmera está em veiculo_real/calibracao/camera_lateral.json.
+   - As 19 voltas da Seção 4.3 (01/12/2026), só com as colunas usadas, estão em
+       veiculo_real/ensaios/cones_aruco_20261201/*.csv.gz
+     e entram na Tabela 4 e na Figura 4 pelo item 3d. Para extraí-las de novo dos
+     logs completos do carrinho:
+       python simulador/ensaios/figuras_visual.py --extrair-real ~/fva_experimentos/archive_0112*/2026*
+   - A avaliação do detector de cones contra rótulos humanos está em
+     veiculo_real/relatorios/matriz_confusao_detector.json (tools/matriz_confusao.py).
+   - Este é o código atual do repositório, que inclui também o modo de competição.
+     Modelos binários (best.pt, .onnx) foram omitidos; sem o modelo, o detector
+     funciona só com as regras de cor e forma.

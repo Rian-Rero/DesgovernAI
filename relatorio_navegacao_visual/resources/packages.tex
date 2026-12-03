@@ -1,0 +1,49 @@
+% Pacotes do relatório
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\IfFileExists{lmodern.sty}{\usepackage{lmodern}}{}
+% babel em português quando disponível (Overleaf/TeX Live completo)
+\IfFileExists{portuges.ldf}{\usepackage[brazil]{babel}}{%
+  \usepackage[english]{babel}%
+  \addto\captionsenglish{%
+    \renewcommand{\figurename}{Figura}\renewcommand{\tablename}{Tabela}%
+    \renewcommand{\contentsname}{Sumário}\renewcommand{\listfigurename}{Lista de Figuras}%
+    \renewcommand{\listtablename}{Lista de Tabelas}\renewcommand{\refname}{Referências}}}
+\usepackage[a4paper,top=20mm,bottom=20mm,left=22mm,right=20mm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage[table]{xcolor}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{setspace}
+\usepackage{indentfirst}
+\usepackage{fancyhdr}
+\IfFileExists{lmodern.sty}{\usepackage{microtype}}{\usepackage[expansion=false]{microtype}}
+\IfFileExists{siunitx.sty}{%
+  \usepackage[output-decimal-marker={,},group-separator={.},per-mode=symbol]{siunitx}}{%
+  % TeX Live sem siunitx: numero como esta escrito (virgula decimal) e unidade em romano.
+  \providecommand{\degree}{^\circ}%
+  \newcommand{\SI}[2]{##1\,\ensuremath{\mathrm{##2}}}%
+  \newcommand{\SIrange}[3]{##1 a ##2\,\ensuremath{\mathrm{##3}}}%
+  \newcommand{\num}[1]{##1}%
+  \newcommand{\ang}[1]{\ensuremath{##1^\circ}}}
+\usepackage[hidelinks]{hyperref}
+% nomes do \autoref em português
+\AtBeginDocument{%
+  \def\figureautorefname{Figura}\def\tableautorefname{Tabela}%
+  \def\sectionautorefname{Seção}\def\subsectionautorefname{Seção}%
+  \def\subsubsectionautorefname{Seção}\def\equationautorefname{Equação}}
+\linespread{1.05}\selectfont
+\captionsetup{font=small,labelfont=bf}
+\setlength{\headheight}{15pt}
+\setlength{\emergencystretch}{3em}
+
+\setlength{\abovecaptionskip}{3pt}\setlength{\belowcaptionskip}{0pt}
+\setlength{\textfloatsep}{8pt}\setlength{\intextsep}{8pt}
+\setlength{\parskip}{2pt}
+\usepackage{titlesec}\titlespacing*{\section}{0pt}{8pt}{4pt}\titlespacing*{\subsection}{0pt}{6pt}{3pt}
