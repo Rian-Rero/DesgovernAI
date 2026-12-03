@@ -847,7 +847,7 @@ class CompetitionSettings:
     lane_width_m: float = 0.        # largura da faixa da rotatoria; 0 = medida (ilha ou estimador)
     roundabout_model: bool = True   # seguir o circulo ajustado (False: so o seguidor de cones)
     count_mode: str = "ambos"       # "faixa", "odometria" ou "ambos"
-    exit_lead_m: float = .2         # antecipacao extra da saida (m de arco): atraso da direcao
+    exit_lead_m: float = .1         # antecipacao extra da saida (m de arco): atraso da direcao
     exit_strip_lead_m: float = .3   # sem o circulo: sai com a faixa da saida a isto do eixo dianteiro
     exit_lead_deg: float = 15.      # sem o circulo: graus de rumo antes do centro da saida
     exit_late_deg: float = 25.      # faixa nao vista: conta pela odometria este tanto depois do centro

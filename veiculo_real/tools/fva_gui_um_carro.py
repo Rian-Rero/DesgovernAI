@@ -273,7 +273,7 @@ COMPETITION_DEFAULTS = {
     "entry_straight": "0.10",  # --entrada-reta
     "entry_angle": "60",       # --entrada-angulo
     "entry_radius": "1.0",     # --entrada-raio
-    "exit_lead": "0.20",       # --saida-antecipa
+    "exit_lead": "0.10",       # --saida-antecipa
     "exit_radius": "1.15",     # --saida-raio
     "after_exit": "1.0",       # --apos-saida
     "count": "ambos",          # --contagem
@@ -283,6 +283,8 @@ COMPETITION_DEFAULTS = {
     "sim_width": "0.9",
     "sim_island": "0.85",
     "sim_gap": "0.25",
+    "sim_all_exits": False,    # prova 2: simula as 4 saidas (senao so a "sem placa")
+    "sim_hide_island": False,  # prova 2: camera nunca ve a ilha (pior caso)
 }
 COMPETITION_FLAGS = {
     1: (("branch_default", "--ramo-padrao", str), ("stop_before_cm", "--parar-antes", lambda v: f"{float(v)/100:g}")),
@@ -301,6 +303,52 @@ COMPETITION_SIM_KEYS = {
     "after_exit": "after_exit_m", "count": "count_mode",
 }
 COMPETITION_LINE_RE = re.compile(r"PROVA\s+(\d)\s*\|\s*([A-Z_]+)\s*\|\s*(.*)")
+# Etapas mostradas na aba (rotulo, fases do CompetitionController que caem nela).
+COMPETITION_STEPS = {
+    1: (("Largada", ("LARGADA",)), ("Percurso", ("PERCURSO",)), ("Parada", ("PARADA_FINAL",)),
+        ("Fim", ("FIM",))),
+    2: (("Largada", ("LARGADA",)), ("Entrada", ("ENTRADA_RETA", "ENTRADA_CURVA")),
+        ("Rotatória", ("CIRCULANDO",)), ("Saída", ("SAINDO",)), ("Acesso", ("POS_SAIDA", "PARANDO")),
+        ("Fim", ("FIM",))),
+}
+# Fase do main.py -> (titulo grande, cor).
+COMPETITION_PHASES = {
+    "LARGADA": ("Aguardando a largada", "#d98c00"),
+    "PERCURSO": ("Na pista", "#1a8f47"),
+    "PARADA_FINAL": ("Parado na placa PARE", "#1f6fd1"),
+    "ENTRADA_RETA": ("Entrando na rotatória", "#1a8f47"),
+    "ENTRADA_CURVA": ("Entrando na rotatória", "#1a8f47"),
+    "CIRCULANDO": ("Circulando", "#1a8f47"),
+    "SAINDO": ("Saindo da rotatória", "#1a8f47"),
+    "POS_SAIDA": ("Seguindo o acesso", "#1a8f47"),
+    "PARANDO": ("Parando", "#1f6fd1"),
+    "FIM": ("Prova concluída", "#1f6fd1"),
+}
+COMPETITION_TITLES = {"1": "Prova 1 · Bifurcação", "2": "Prova 2 · Rotatória"}
+COMPETITION_DECISION_RE = re.compile(r"placa ArUco (\d) confirmada[^:]*:\s*(ramo da \w+|saida \d)")
+COMPETITION_DEFAULT_RE = re.compile(r"usando a saida padrao (\d)")
+COMPETITION_SIM_RE = re.compile(r"(\d+)/(\d+) tentativas corretas; toques no total: (\d+)")
+
+
+def competition_step_index(prova, phase) -> int:
+    """Indice da etapa (COMPETITION_STEPS) da fase, ou -1."""
+    for index, (_, phases) in enumerate(COMPETITION_STEPS.get(int(prova), ())):
+        if phase in phases:
+            return index
+    return -1
+
+
+def parse_competition_decision(line: str):
+    """Texto da decisao (placa lida ou saida padrao) numa linha do main.py, ou None."""
+    clean = ANSI_ESCAPE_RE.sub("", line)
+    match = COMPETITION_DECISION_RE.search(clean)
+    if match:
+        target = match.group(2).replace("saida", "saída")
+        return f"Placa ID {match.group(1)} → {target}"
+    match = COMPETITION_DEFAULT_RE.search(clean)
+    if match:
+        return f"Sem placa → saída {match.group(1)} (padrão)"
+    return None
 
 
 def _number(value, cast=float):
@@ -342,7 +390,9 @@ def competition_sim_command(competition: dict, python: str = sys.executable, see
             "--largura", f"{_number(c['sim_width']):g}", "--speed", f"{_number(c['speed']):g}"]
     if prova == 2:
         argv += ["--raio-ilha", f"{_number(c['sim_island']):g}", "--largada-borda", f"{_number(c['sim_gap']):g}",
-                 "--saida", str(int(c["exit_default"]))]
+                 "--saida", *(("1", "2", "3", "4") if c.get("sim_all_exits") else (str(int(c["exit_default"])),))]
+        if c.get("sim_hide_island"):
+            argv.append("--sem-ilha")
         for key, target in COMPETITION_SIM_KEYS.items():
             value = c[key] if key == "count" else f"{_number(c[key]):g}"
             for name in (target if isinstance(target, tuple) else (target,)):
@@ -406,6 +456,44 @@ COLORS = {"verde": "#00cc00", "vermelho": "#cc0000", "roxo": "#8000cc"}
 CAR_ICON = "🚗 "
 
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+# Cores dos codigos ANSI (normais e brilhantes) nos terminais da GUI.
+ANSI_CODE_TAGS = {
+    "30": "ansi_black", "31": "ansi_red", "32": "ansi_green", "33": "ansi_yellow",
+    "34": "ansi_blue", "35": "ansi_magenta", "36": "ansi_cyan", "37": "ansi_white",
+    "90": "ansi_black", "91": "ansi_red", "92": "ansi_green", "93": "ansi_yellow",
+    "94": "ansi_blue", "95": "ansi_magenta", "96": "ansi_cyan", "97": "ansi_white",
+}
+ANSI_TAG_COLORS = {
+    "ansi_black": "#555555", "ansi_red": "#ff5555", "ansi_green": "#55ff55", "ansi_yellow": "#ffff55",
+    "ansi_blue": "#5555ff", "ansi_magenta": "#ff55ff", "ansi_cyan": "#55ffff", "ansi_white": "white",
+}
+
+
+def write_ansi(widget, text, tag=None):
+    """Acrescenta a linha num Text (estado disabled) com as cores ANSI e, se dado,
+    mais um tag na linha inteira (destaque)."""
+    widget.configure(state="normal")
+    current = None
+    position = 0
+
+    def insert(part):
+        tags = tuple(t for t in (current, tag) if t)
+        widget.insert("end", part, tags) if tags else widget.insert("end", part)
+
+    for match in ANSI_ESCAPE_RE.finditer(text):
+        if match.start() > position:
+            insert(text[position:match.start()])
+        for code in match.group()[2:-1].split(";"):
+            if code in ("0", ""):
+                current = None
+            elif code in ANSI_CODE_TAGS:
+                current = ANSI_CODE_TAGS[code]
+        position = match.end()
+    if position < len(text):
+        insert(text[position:])
+    widget.insert("end", "\n", (tag,) if tag else ())
+    widget.see("end")
+    widget.configure(state="disabled")
 VISION_QPS_RE = re.compile(r"\bvis[aã]o\s*=\s*(\d+(?:\.\d+)?)\s*fps\b", re.IGNORECASE)
 
 # Saida de cada comando/teste remoto fica NO CARRO, dentro de logs/ (o que o
@@ -1866,14 +1954,8 @@ class RsyncGUI(tk.Tk):
         self.cmd_log.pack(fill="both", expand=True)
 
         # cores ANSI do terminal
-        self.cmd_log.tag_configure("ansi_black", foreground="#555555")
-        self.cmd_log.tag_configure("ansi_red", foreground="#ff5555")
-        self.cmd_log.tag_configure("ansi_green", foreground="#55ff55")
-        self.cmd_log.tag_configure("ansi_yellow", foreground="#ffff55")
-        self.cmd_log.tag_configure("ansi_blue", foreground="#5555ff")
-        self.cmd_log.tag_configure("ansi_magenta", foreground="#ff55ff")
-        self.cmd_log.tag_configure("ansi_cyan", foreground="#55ffff")
-        self.cmd_log.tag_configure("ansi_white", foreground="white")
+        for tag, color in ANSI_TAG_COLORS.items():
+            self.cmd_log.tag_configure(tag, foreground=color)
 
         self.cmd_log.configure(state="disabled")
 
@@ -2151,123 +2233,404 @@ class RsyncGUI(tk.Tk):
     ########################################
     # Aba Competicao (Copa FVA 2026/2)
     ########################################
+    COMP_INK = "#10233f"
+    COMP_MUTED = "#5b6b7f"
+    COMP_GO = "#1a8f47"
+    COMP_STOP = "#c62828"
+    COMP_WAIT = "#d98c00"
+
+    def _comp_scrollable(self, parent):
+        """Quadro com rolagem vertical (a roda do mouse rola quando o ponteiro esta nele).
+        Devolve (quadro, funcao da roda) para as caixas de opcao nao trocarem de valor
+        com a roda quando o ponteiro passa por cima delas."""
+        canvas = tk.Canvas(parent, highlightthickness=0, borderwidth=0)
+        bar = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas, padding=(2, 2, 8, 2))
+        window = canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window, width=e.width))
+        canvas.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        def wheel(event):
+            if not str(event.widget).startswith(str(canvas)):
+                return None  # fora do painel: o resto da janela rola como antes
+            up = getattr(event, "num", 0) == 4 or getattr(event, "delta", 0) > 0
+            canvas.yview_scroll(-2 if up else 2, "units")
+            return "break"
+
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            canvas.bind_all(sequence, wheel, add="+")
+        return inner, wheel
+
+    def _comp_field(self, card, row, label, variable, values=None, unit="", hint="", width=8,
+                    editable=False, choices=None):
+        """Linha de ajuste: nome (e dica embaixo), campo e unidade.
+        choices: ((valor, texto), ...) mostra o texto e grava o valor na variavel."""
+        names = ttk.Frame(card)
+        names.grid(row=row, column=0, sticky="w", pady=(3, 3))
+        ttk.Label(names, text=label).pack(anchor="w")
+        if hint:
+            ttk.Label(names, text=hint, style="CompHint.TLabel", wraplength=270, justify="left").pack(anchor="w")
+        if choices:
+            texts = [text for _, text in choices]
+            to_text = {str(value): text for value, text in choices}
+            to_value = {text: value for value, text in choices}
+            shown = tk.StringVar(value=to_text.get(str(variable.get()), texts[0]))
+            shown.trace_add("write", lambda *_: variable.set(to_value.get(shown.get(), variable.get())))
+            variable.trace_add("write", lambda *_: shown.get() == to_text.get(str(variable.get()))
+                               or shown.set(to_text.get(str(variable.get()), shown.get())))
+            widget = ttk.Combobox(card, textvariable=shown, values=texts, state="readonly",
+                                  width=max(width, max(len(t) for t in texts)))
+        elif values:
+            widget = ttk.Combobox(card, textvariable=variable, values=values, width=width,
+                                  state="normal" if editable else "readonly")
+        else:
+            widget = ttk.Entry(card, textvariable=variable, width=width, justify="center")
+        if isinstance(widget, ttk.Combobox):
+            # A roda do mouse sobre a caixa rola o painel e nao muda o valor.
+            for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                widget.bind(sequence, self._comp_wheel)
+        widget.grid(row=row, column=1, sticky="w", padx=(10, 4))
+        if unit:
+            ttk.Label(card, text=unit, style="CompUnit.TLabel").grid(row=row, column=2, sticky="w")
+        return widget
+
+    def _comp_card(self, parent, title, subtitle=""):
+        card = ttk.LabelFrame(parent, text=title, style="Comp.TLabelframe", padding=(12, 4, 12, 8))
+        card.pack(fill="x", pady=(0, 10))
+        card.columnconfigure(0, weight=1)
+        if subtitle:
+            ttk.Label(card, text=subtitle, style="CompHint.TLabel", wraplength=440, justify="left").grid(
+                row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        return card
+
+    def _comp_section(self, card, row, text):
+        ttk.Label(card, text=text, style="CompSection.TLabel").grid(row=row, column=0, columnspan=3, sticky="w",
+                                                                   pady=(8, 0))
+
     def _build_tab_competition(self, parent):
-        """Provas 1 e 2 do caderno de regras: ajustes, comando, iniciar e acompanhar."""
+        """Provas 1 e 2 do caderno de regras, tudo numa aba: ajustes da prova e do carro
+        (os mesmos da aba Comandos), simulador, iniciar/parar, fase e terminal do carro."""
         self.comp_vars = {}
         for key, value in COMPETITION_DEFAULTS.items():
             variable = tk.BooleanVar(value=value) if isinstance(value, bool) else tk.StringVar(value=value)
             variable.trace_add("write", lambda *_: self._refresh_competition())
             self.comp_vars[key] = variable
-        v = self.comp_vars
+        v, m = self.comp_vars, self.mission_vars
+        ink, muted = self.COMP_INK, self.COMP_MUTED
 
-        top = ttk.Frame(parent)
-        top.pack(fill="x", padx=10, pady=(8, 2))
-        ttk.Label(top, text="Prova:", font=("Arial", 13, "bold")).pack(side="left")
-        for value, label in (("1", "1 · Bifurcação com ArUco"), ("2", "2 · Rotatória")):
-            ttk.Radiobutton(top, text=label, value=value, variable=v["prova"]).pack(side="left", padx=8)
-        ttk.Label(top, foreground="#555",
-                  text="Prova 3 (surpresa): use a aba Comandos. As opções de lá (classificador, ganho,"
-                       " câmera...) valem aqui também.").pack(side="left", padx=12)
+        style = ttk.Style(self)
+        style.configure("Comp.TLabelframe", padding=(12, 4))
+        style.configure("Comp.TLabelframe.Label", font=("Arial", 13, "bold"), foreground=ink)
+        style.configure("CompHint.TLabel", font=("Arial", 10), foreground=muted)
+        style.configure("CompUnit.TLabel", font=("Arial", 11), foreground=muted)
+        style.configure("CompSection.TLabel", font=("Arial", 11, "bold"), foreground="#2b5290")
 
-        def field(frame, label, key, width=6, values=None, column=0, row=0, hint=""):
-            ttk.Label(frame, text=label).grid(row=row, column=column, sticky="e", padx=(8, 3), pady=2)
-            widget = (ttk.Combobox(frame, textvariable=v[key], values=values, width=width, state="readonly")
-                      if values else ttk.Entry(frame, textvariable=v[key], width=width))
-            widget.grid(row=row, column=column + 1, sticky="w", pady=2)
-            if hint:
-                ttk.Label(frame, text=hint, foreground="#777").grid(row=row, column=column + 2, sticky="w",
-                                                                    padx=(3, 10))
-            return widget
+        ########################################
+        # Faixa do topo: titulo e veiculo
+        header = tk.Frame(parent, bg=ink)
+        header.pack(fill="x")
+        tk.Label(header, text="🏁  Copa FVA 2026/2", bg=ink, fg="white", font=("Arial", 17, "bold")).pack(
+            side="left", padx=14, pady=8)
+        tk.Label(header, text="provas 1 e 2 do caderno de regras", bg=ink, fg="#9fb3cc",
+                 font=("Arial", 11)).pack(side="left", pady=(6, 0))
+        tk.Button(header, text="🔄 Procurar carro", relief="flat", bg="#1d3b66", fg="white",
+                  activebackground="#2b5290", activeforeground="white", font=("Arial", 10, "bold"), padx=10,
+                  cursor="hand2", command=lambda: threading.Thread(target=self.refresh_ips, daemon=True).start()
+                  ).pack(side="right", padx=(6, 14), pady=8)
+        self.comp_vehicle_label = tk.Label(header, text="🔍 procurando o carro…", bg=ink, fg="#cfd8e3",
+                                           font=("Arial", 12, "bold"))
+        self.comp_vehicle_label.pack(side="right")
 
-        common = ttk.LabelFrame(parent, text="Largada e geral (todas as provas)")
-        common.pack(fill="x", padx=10, pady=3)
-        field(common, "Vel. máx. nas retas (m/s):", "speed", values=SPEED_PRESETS)
-        field(common, "Tempo máximo (s):", "time", values=MISSION_TIMES, column=3)
-        field(common, "Obstáculo presente até (m):", "start_near", row=1, hint="ultrassom")
-        field(common, "Retirada confirmada após (s):", "start_confirm", row=1, column=3,
-              hint="leitura isolada não larga")
-        ttk.Checkbutton(common, text="Parar por obstáculo no ultrassom durante a volta (segurança;"
-                        " desligado: ilha e cones travavam o carro)",
-                        variable=v["obstacle_stop"]).grid(row=2, column=0, columnspan=6, sticky="w", padx=8)
+        body = ttk.PanedWindow(parent, orient="horizontal")
+        body.pack(fill="both", expand=True, padx=10, pady=10)
+        left = ttk.Frame(body)
+        right = ttk.Frame(body)
+        body.add(left, weight=1)
+        body.add(right, weight=1)
 
+        def initial_split(_event=None):
+            # Na primeira vez que a aba aparece (antes disso a largura e 1 px).
+            width = body.winfo_width()
+            if width > 1 and not getattr(self, "_comp_split_done", False):
+                self._comp_split_done = True
+                body.sashpos(0, max(530, int(width * .48)))
+
+        body.bind("<Configure>", initial_split, add="+")
+        settings, self._comp_wheel = self._comp_scrollable(left)
+
+        ########################################
+        # Escolha da prova: dois botoes grandes
+        selector = ttk.Frame(settings)
+        selector.pack(fill="x", pady=(0, 10))
+        self.comp_prova_buttons = {}
+        for column, (value, title, subtitle) in enumerate((
+                ("1", "① Bifurcação", "placa escolhe o ramo"),
+                ("2", "② Rotatória", "placa escolhe a saída"))):
+            button = tk.Button(selector, text=f"{title}\n{subtitle}", font=("Arial", 12, "bold"), relief="flat",
+                               justify="center", padx=8, pady=8, cursor="hand2", borderwidth=0,
+                               command=lambda value=value: v["prova"].set(value))
+            button.grid(row=0, column=column, sticky="ew", padx=(0, 6) if column == 0 else (6, 0))
+            selector.columnconfigure(column, weight=1, uniform="prova")
+            self.comp_prova_buttons[value] = button
+        ttk.Label(settings, style="CompHint.TLabel", wraplength=440, justify="left",
+                  text="Prova 3 (surpresa): use a aba Comandos.").pack(anchor="w", pady=(0, 8))
+
+        ########################################
+        # Largada e tempo (todas as provas)
+        card = self._comp_card(settings, "🚦 Largada e tempo")
+        self._comp_field(card, 1, "Velocidade máxima nas retas", v["speed"], values=SPEED_PRESETS, unit="m/s",
+                         editable=True)
+        self._comp_field(card, 2, "Tempo limite da missão", v["time"], values=MISSION_TIMES, unit="s",
+                         hint="conta a partir da largada; a espera parado não conta", editable=True)
+        self._comp_field(card, 3, "Obstáculo da largada visto até", v["start_near"], unit="m",
+                         hint="ultrassom; sem ver o obstáculo o carro nunca larga")
+        self._comp_field(card, 4, "Confirmar a retirada por", v["start_confirm"], unit="s",
+                         hint="uma leitura falsa isolada não faz o carro largar")
+        ttk.Checkbutton(card, text="Parar se aparecer obstáculo durante a volta",
+                        variable=v["obstacle_stop"]).grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        ttk.Label(card, style="CompHint.TLabel", wraplength=440, justify="left",
+                  text="Deixe desligado: na rotatória a ilha e os cones travavam o carro.").grid(
+            row=6, column=0, columnspan=3, sticky="w")
+
+        ########################################
+        # Prova 1
         self.comp_frames = {}
-        frame = self.comp_frames["1"] = ttk.LabelFrame(parent, text="Prova 1 · bifurcação (ID 1 esquerda,"
-                                                                    " ID 2 direita, ID 0 PARE)")
-        field(frame, "Sem placa vista, ramo:", "branch_default", width=9, values=("esquerda", "direita"))
-        field(frame, "Parar antes da placa ID 0 (cm):", "stop_before_cm", column=3,
-              hint="frente do carro; parado 3,5 s e encerra")
+        card = self.comp_frames["1"] = self._comp_card(
+            settings, "① Bifurcação",
+            "O ramo é escolhido pelos cones: o carro segue o corredor do lado pedido e ignora o divisor do Y.")
+        self._comp_field(card, 1, "Ramo se a placa não for lida", v["branch_default"],
+                         choices=(("esquerda", "Esquerda"), ("direita", "Direita")))
+        self._comp_field(card, 2, "Parar antes da placa PARE (ID 0)", v["stop_before_cm"], unit="cm",
+                         hint="frente do carro até a placa; fica 3,5 s parado e encerra")
 
-        frame = self.comp_frames["2"] = ttk.LabelFrame(parent, text="Prova 2 · rotatória (anti-horário;"
-                                                                    " IDs 1-4 = saída)")
-        field(frame, "Sem placa vista, saída:", "exit_default", width=4, values=("1", "2", "3", "4"))
-        field(frame, "Contagem das saídas:", "count", width=9, values=("ambos", "faixa", "odometria"), column=3,
-              hint="ambos = círculo + faixa amarela")
-        field(frame, "Vel. na rotatória (m/s):", "roundabout_speed", row=1)
-        field(frame, "Vel. das manobras (m/s):", "maneuver_speed", row=1, column=3)
-        field(frame, "Largura da faixa (m, 0 = auto):", "lane_width", row=2,
-              hint="meça! usada se a ilha não for vista")
-        field(frame, "Saturação mín. da faixa amarela:", "strip_sat", row=2, column=3, hint="0-255; menor = acha mais")
-        field(frame, "Entrada: reto antes de virar (m):", "entry_straight", row=3)
-        field(frame, "Entrada: virar (graus):", "entry_angle", row=3, column=3)
-        field(frame, "Entrada: raio (m):", "entry_radius", row=4)
-        field(frame, "Saída: raio (m):", "exit_radius", row=4, column=3, hint="mín. do carro ~1,1")
-        field(frame, "Saída: antecipação (m):", "exit_lead", row=5, hint="+ cedo / − tarde")
-        field(frame, "Andar após a saída (m):", "after_exit", row=5, column=3)
-        ttk.Checkbutton(frame, text="Seguir o círculo ajustado da rotatória (recomendado)",
-                        variable=v["circle"]).grid(row=6, column=0, columnspan=3, sticky="w", padx=8)
-        sim = ttk.Frame(frame)
-        sim.grid(row=7, column=0, columnspan=6, sticky="w", padx=8, pady=(2, 4))
-        ttk.Label(sim, text="Simular com a pista medida →  largura (m):").pack(side="left")
-        ttk.Entry(sim, textvariable=v["sim_width"], width=5).pack(side="left", padx=3)
-        ttk.Label(sim, text="raio da ilha (m):").pack(side="left", padx=(8, 0))
-        ttk.Entry(sim, textvariable=v["sim_island"], width=5).pack(side="left", padx=3)
-        ttk.Label(sim, text="frente do carro até a borda na largada (m):").pack(side="left", padx=(8, 0))
-        ttk.Entry(sim, textvariable=v["sim_gap"], width=5).pack(side="left", padx=3)
+        ########################################
+        # Prova 2
+        card = self.comp_frames["2"] = self._comp_card(
+            settings, "② Rotatória",
+            "O carro ajusta o círculo da rotatória com os cones de fora (a câmera quase nunca vê a ilha) e "
+            "segue o meio da faixa em sentido anti-horário.")
+        self._comp_section(card, 1, "Decisão")
+        self._comp_field(card, 2, "Saída se a placa não for lida", v["exit_default"],
+                         choices=tuple((str(k), f"Saída {k}") for k in range(1, 5)))
+        self._comp_field(card, 3, "Como achar a saída", v["count"], choices=(
+            ("ambos", "Círculo + faixa"), ("faixa", "Só a faixa"), ("odometria", "Só odometria")),
+            hint="recomendado: círculo + faixa amarela")
+        self._comp_section(card, 4, "Pista (meça com a trena)")
+        self._comp_field(card, 5, "Largura da faixa da rotatória", v["lane_width"], unit="m",
+                         hint="0 = automático (0,9 m). Meça: a câmera quase nunca vê a ilha")
+        self._comp_section(card, 6, "Velocidade")
+        self._comp_field(card, 7, "Na rotatória", v["roundabout_speed"], unit="m/s")
+        self._comp_field(card, 8, "Ao entrar e ao sair", v["maneuver_speed"], unit="m/s")
+        self._comp_section(card, 9, "Entrada")
+        self._comp_field(card, 10, "Andar reto antes de virar", v["entry_straight"], unit="m",
+                         hint="carro mais longe da borda na largada → aumente")
+        self._comp_field(card, 11, "Quanto virar para entrar", v["entry_angle"], unit="°",
+                         hint="bate na borda de fora → aumente; na ilha → diminua")
+        self._comp_field(card, 12, "Raio da curva de entrada", v["entry_radius"], unit="m")
+        self._comp_section(card, 13, "Saída")
+        self._comp_field(card, 14, "Antecipar a saída", v["exit_lead"], unit="m",
+                         hint="bate no cone antes do acesso → diminua; passa do acesso → aumente")
+        self._comp_field(card, 15, "Raio da curva de saída", v["exit_radius"], unit="m",
+                         hint="o mínimo do carro é ~1,1 m")
+        self._comp_field(card, 16, "Andar depois de sair", v["after_exit"], unit="m")
+        self._comp_section(card, 17, "Visão")
+        self._comp_field(card, 18, "Saturação mínima da faixa amarela", v["strip_sat"],
+                         hint="0 a 255. A faixa não vira linha azul no vídeo → diminua")
+        ttk.Checkbutton(card, text="Seguir o círculo ajustado (recomendado)", variable=v["circle"]).grid(
+            row=19, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
-        command_frame = ttk.Frame(parent)
-        command_frame.pack(fill="x", padx=10, pady=(4, 2))
-        ttk.Label(command_frame, text="Comando (gerado pelos campos; dá para editar antes de iniciar):").pack(
-            anchor="w")
-        self.comp_cmd_text = tk.Text(command_frame, height=3, bg="black", fg="white", insertbackground="white",
-                                     font=("Courier", 10), wrap="word")
-        self.comp_cmd_text.pack(fill="x")
+        ########################################
+        # Carro e visao: as MESMAS variaveis da aba Comandos
+        card = self._comp_card(settings, "🚗 Carro e visão",
+                               "As mesmas opções da aba Comandos: mudar aqui muda lá também.")
+        self.comp_car_card = card
+        row = ttk.Frame(card)
+        row.grid(row=1, column=0, columnspan=3, sticky="w", pady=(3, 3))
+        ttk.Checkbutton(row, text="Classificador de cones (rede):", variable=m["classifier"]).pack(side="left")
+        ttk.Entry(row, textvariable=m["classifier_path"], width=22).pack(side="left", padx=(6, 0))
+        self._comp_field(card, 2, "Lado do quadrado preto do ArUco", m["marker_side_cm"], unit="cm",
+                         hint="meça! vazio = 10 cm. Dá a distância da placa e a parada da prova 1")
+        self._comp_field(card, 3, "Altura do centro da placa", m["marker_height_cm"], unit="cm",
+                         hint="vazio = calcula pelo tamanho")
+        self._comp_field(card, 4, "Ganho do Stanley (k)", m["stanley_gain"], values=STANLEY_GAINS, editable=True)
+        self._comp_field(card, 5, "Esterço nas curvas à esquerda", m["steer_left"], values=STEER_SCALES,
+                         unit="%", editable=True, hint="curva fecha demais para um lado: baixe esse lado")
+        self._comp_field(card, 6, "Esterço nas curvas à direita", m["steer_right"], values=STEER_SCALES,
+                         unit="%", editable=True)
+        self._comp_field(card, 7, "Acelerador mínimo", m["throttle_offset"], values=THROTTLE_OFFSETS,
+                         editable=True, hint="auto = o carro aprende")
+        checks = ttk.Frame(card)
+        checks.grid(row=8, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        for index, (key, text) in enumerate((
+                ("stream", "Transmitir vídeo (Ver câmera)"), ("cone_debug", "Gravar debug dos cones"),
+                ("imu", "Giroscópio (IMU)"), ("trim_learning", "Aprender o centro da direção"),
+                ("pure_pursuit", "Pure pursuit no lugar do Stanley"), ("estimator", "Estimador do corredor"))):
+            ttk.Checkbutton(checks, text=text, variable=m[key]).grid(row=index, column=0, sticky="w", pady=1)
+        more_button = ttk.Button(card, text="Mais opções ▸")
+        more_button.grid(row=9, column=0, sticky="w", pady=(8, 0))
+        more = ttk.Frame(card)
+        self._comp_field(more, 0, "Largura da imagem da visão", m["vision_width"], values=VISION_WIDTHS, unit="px")
+        self._comp_field(more, 1, "Filtro da direção", m["steering_filter"], values=STEERING_FILTERS,
+                         unit="quadros")
+        self._comp_field(more, 2, "Curva mais fechada da pista", m["min_radius"], values=CURVE_RADII, unit="m")
+        self._comp_field(more, 3, "Aceleração lateral nas curvas", m["curve_lateral_accel"], values=CURVE_ACCELS,
+                         unit="m/s²", editable=True)
+        more_checks = ttk.Frame(more)
+        more_checks.grid(row=4, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        for index, (key, text) in enumerate((
+                ("preview", "Reduzir antes da curva"), ("refine", "Refino da base dos cones longe"),
+                ("new_start", "Partida nova (sem engasgo)"), ("cpu_cores", "Controle e visão em núcleos separados"),
+                ("two_workers", "Visão com 2 auxiliares"), ("fast_camera", "Câmera em MJPG"),
+                ("cone_map", "Mapa SLAM de reserva"), ("path_memory", "Memória do traçado"))):
+            ttk.Checkbutton(more_checks, text=text, variable=m[key]).grid(row=index, column=0, sticky="w", pady=1)
 
-        buttons = ttk.Frame(parent)
-        buttons.pack(fill="x", padx=10, pady=4)
-        for text, command in (("▶ Iniciar prova", self.run_competition),
-                              ("⏹ Encerrar", lambda: self.mission_action("encerrar")),
-                              ("🔓 Liberar parada", lambda: self.mission_action("liberar")),
-                              ("📷 Ver câmera", self.open_camera_stream),
-                              ("🧪 Simular no notebook", self.simulate_competition),
-                              ("Limpar", self.clear_competition_log)):
-            ttk.Button(buttons, text=text, command=command).pack(side="left", padx=(0, 6))
+        def toggle_more():
+            if more.winfo_manager():
+                more.grid_forget()
+                more_button.configure(text="Mais opções ▸")
+            else:
+                more.grid(row=10, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+                more_button.configure(text="Menos opções ▾")
 
-        status = ttk.Frame(parent)
-        status.pack(fill="x", padx=10, pady=(2, 2))
-        self.comp_phase_label = tk.Label(status, text="—", font=("Arial", 16, "bold"), fg="#0b5", anchor="w")
-        self.comp_phase_label.pack(side="left")
-        self.comp_status_label = ttk.Label(status, text="Envie os arquivos, ligue o carro e inicie a prova.",
-                                           wraplength=900, justify="left")
-        self.comp_status_label.pack(side="left", padx=12)
+        more_button.configure(command=toggle_more)
 
-        self.comp_log = scrolledtext.ScrolledText(parent, height=10, bg="black", fg="#9f9", font=("Courier", 10))
-        self.comp_log.pack(fill="both", expand=True, padx=10, pady=(2, 8))
+        ########################################
+        # Simulador com as medidas da pista
+        card = self._comp_card(settings, "🧪 Simular no notebook",
+                               "Roda as provas no simulador com os ajustes acima e as medidas da pista real.")
+        self._comp_field(card, 1, "Largura da pista", v["sim_width"], unit="m")
+        sim2 = self.comp_sim_prova2 = ttk.Frame(card)
+        sim2.columnconfigure(0, weight=1)
+        self._comp_field(sim2, 0, "Raio da ilha", v["sim_island"], unit="m",
+                         hint="do centro da rotatória até os cones verdes")
+        self._comp_field(sim2, 1, "Frente do carro até a borda", v["sim_gap"], unit="m", hint="na largada")
+        ttk.Checkbutton(sim2, text="Testar as 4 saídas", variable=v["sim_all_exits"]).grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        ttk.Checkbutton(sim2, text="Câmera sem ver a ilha (pior caso)", variable=v["sim_hide_island"]).grid(
+            row=3, column=0, columnspan=3, sticky="w")
+        sim2.grid(row=2, column=0, columnspan=3, sticky="ew")
+        ttk.Button(card, text="🧪 Simular agora", command=self.simulate_competition).grid(
+            row=3, column=0, sticky="w", pady=(8, 0))
+
+        ########################################
+        # Comando gerado
+        card = self._comp_card(settings, "⌨ Comando que vai rodar no carro",
+                               "Gerado pelos campos. Dá para editar à mão; mudar um campo gera de novo.")
+        self.comp_cmd_text = tk.Text(card, height=7, bg="#0d1117", fg="#c9d1d9", insertbackground="white",
+                                     font=("Courier", 10), wrap="word", relief="flat", padx=6, pady=4)
+        self.comp_cmd_text.grid(row=1, column=0, columnspan=3, sticky="ew")
+
+        ########################################
+        # Painel da direita: estado da prova
+        panel = tk.Frame(right, bg="white", highlightbackground="#d5dbe3", highlightthickness=1)
+        panel.pack(fill="x")
+        self.comp_prova_label = tk.Label(panel, text="", bg="white", fg=muted, font=("Arial", 11, "bold"))
+        self.comp_prova_label.pack(anchor="w", padx=16, pady=(12, 0))
+        self.comp_phase_label = tk.Label(panel, text="Pronto para iniciar", bg="white", fg=ink,
+                                         font=("Arial", 26, "bold"))
+        self.comp_phase_label.pack(anchor="w", padx=16)
+        self.comp_steps_frame = tk.Frame(panel, bg="white")
+        self.comp_steps_frame.pack(anchor="w", padx=16, pady=(6, 6))
+        self.comp_status_label = tk.Label(
+            panel, bg="white", fg="#33414f", font=("Arial", 12), justify="left", anchor="w", wraplength=560,
+            text="Envie o código, posicione o carro com o obstáculo à frente e clique em INICIAR PROVA.")
+        self.comp_status_label.pack(fill="x", padx=16)
+        info = tk.Frame(panel, bg="white")
+        info.pack(fill="x", padx=16, pady=(8, 12))
+        self.comp_decision_label = tk.Label(info, text="Decisão: —", bg="white", fg=ink, font=("Arial", 13, "bold"))
+        self.comp_decision_label.pack(side="left")
+        self.comp_qps_label = tk.Label(info, text="Visão: — q/s", bg="white", fg=muted, font=("Arial", 11))
+        self.comp_qps_label.pack(side="right")
+        panel.bind("<Configure>", lambda e: self.comp_status_label.configure(wraplength=max(200, e.width - 40)))
+
+        ########################################
+        # Botoes
+        actions = ttk.Frame(right)
+        actions.pack(fill="x", pady=(10, 4))
+        actions.columnconfigure(0, weight=3)
+        actions.columnconfigure(1, weight=2)
+        tk.Button(actions, text="▶  INICIAR PROVA", command=self.run_competition, bg=self.COMP_GO, fg="white",
+                  activebackground="#14733a", activeforeground="white", font=("Arial", 16, "bold"),
+                  relief="flat", pady=10, cursor="hand2").grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        tk.Button(actions, text="⏹  PARAR", command=lambda: self.mission_action("encerrar"), bg=self.COMP_STOP,
+                  fg="white", activebackground="#a31f1f", activeforeground="white", font=("Arial", 16, "bold"),
+                  relief="flat", pady=10, cursor="hand2").grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        tools = ttk.Frame(right)
+        tools.pack(fill="x", pady=(4, 8))
+        for column, (text, command) in enumerate((
+                ("📤 Enviar código", self.competition_send_code),
+                ("📷 Ver câmera", self.open_camera_stream),
+                ("🔓 Liberar parada", lambda: self.mission_action("liberar")),
+                ("📥 Coletar dados", self.collect_data),
+                ("🧹 Limpar", self.clear_competition_log))):
+            ttk.Button(tools, text=text, command=command).grid(row=0, column=column, sticky="ew",
+                                                              padx=(0 if column == 0 else 4, 0))
+            tools.columnconfigure(column, weight=1)
+
+        ########################################
+        # Terminal do carro (tudo o que a aba Comandos mostra, com a prova em destaque)
+        ttk.Label(right, text="Terminal do carro", style="CompSection.TLabel").pack(anchor="w")
+        self.comp_log = scrolledtext.ScrolledText(right, height=12, bg="#0d1117", fg="#c9d1d9",
+                                                  insertbackground="white", font=("Courier", 10), relief="flat",
+                                                  padx=6, pady=4)
+        self.comp_log.pack(fill="both", expand=True, pady=(2, 0))
+        for tag, color in ANSI_TAG_COLORS.items():
+            self.comp_log.tag_configure(tag, foreground=color)
+        self.comp_log.tag_configure("prova", foreground="#f2cc60", font=("Courier", 10, "bold"))
+        self.comp_log.tag_configure("erro", foreground="#ff6b6b", font=("Courier", 10, "bold"))
+        self.comp_log.tag_configure("ok", foreground="#56d364", font=("Courier", 10, "bold"))
+        self.comp_log.tag_configure("gui", foreground="#8ab4f8")
         self.comp_log.configure(state="disabled")
         self._refresh_competition()
 
     def competition_options(self):
         return {key: variable.get() for key, variable in getattr(self, "comp_vars", {}).items()}
 
+    def _render_comp_steps(self, prova, phase=None):
+        """Etapas da prova como fichas: feitas (verde claro), atual (verde), proximas (cinza)."""
+        frame = self.comp_steps_frame
+        for child in frame.winfo_children():
+            child.destroy()
+        current = competition_step_index(prova, phase) if phase else -1
+        steps = COMPETITION_STEPS.get(int(prova), ())
+        for index, (label, _) in enumerate(steps):
+            if index == current:
+                bg, fg = (self.COMP_WAIT if phase == "LARGADA" else self.COMP_GO), "white"
+            elif index < current:
+                bg, fg = "#d8f0e0", "#1a6b3a"
+            else:
+                bg, fg = "#eef1f5", "#7a8796"
+            tk.Label(frame, text=f" {index + 1}  {label} ", bg=bg, fg=fg, font=("Arial", 10, "bold"),
+                     padx=6, pady=3).pack(side="left", padx=(0, 4))
+
     def _refresh_competition(self):
         """Mostra so o quadro da prova escolhida e regera o comando."""
-        if not hasattr(self, "comp_cmd_text"):
+        if not hasattr(self, "comp_log"):
             return
         options = self.competition_options()
+        prova = options.get("prova", "1")
+        for key, button in self.comp_prova_buttons.items():
+            selected = key == prova
+            button.configure(bg=self.COMP_INK if selected else "#e8edf3", fg="white" if selected else self.COMP_INK,
+                             activebackground="#1d3b66" if selected else "#dbe2ea",
+                             activeforeground="white" if selected else self.COMP_INK)
         for key, frame in self.comp_frames.items():
-            if key == options.get("prova"):
-                frame.pack(fill="x", padx=10, pady=3, before=self.comp_cmd_text.master)
+            if key == prova:
+                if not frame.winfo_manager():
+                    frame.pack(fill="x", pady=(0, 10), before=self.comp_car_card)
             else:
                 frame.pack_forget()
+        if prova == "2":
+            self.comp_sim_prova2.grid()
+        else:
+            self.comp_sim_prova2.grid_remove()
+        if getattr(self, "_comp_shown_prova", None) != prova:
+            self._comp_shown_prova = prova
+            self.comp_prova_label.configure(text=COMPETITION_TITLES.get(prova, "").upper())
+            self._render_comp_steps(prova)
         try:
             command = build_competition_command(options, self.mission_options())
         except ValueError as error:
@@ -2275,22 +2638,43 @@ class RsyncGUI(tk.Tk):
         self.comp_cmd_text.delete("1.0", "end")
         self.comp_cmd_text.insert("end", command)
 
-    def competition_log_write(self, text):
-        self.comp_log.configure(state="normal")
-        self.comp_log.insert("end", text.rstrip("\n") + "\n")
-        self.comp_log.see("end")
-        self.comp_log.configure(state="disabled")
+    def competition_log_write(self, text, tag=None):
+        """Escreve no terminal da aba (com as cores ANSI do carro e um destaque opcional)."""
+        if not hasattr(self, "comp_log"):
+            return
+        write_ansi(self.comp_log, text.rstrip("\n"), tag)
+
+    def _comp_mirror(self, text):
+        """Linha do terminal de Comandos repetida na aba Competicao, com destaque."""
+        clean = ANSI_ESCAPE_RE.sub("", text)
+        if re.search(r"Traceback|Error|❌|ERRO", clean):
+            tag = "erro"
+        elif "PROVA" in clean:
+            tag = "prova"
+        else:
+            tag = None
+        self.competition_log_write(text, tag)
 
     def clear_competition_log(self):
         self.comp_log.configure(state="normal")
         self.comp_log.delete("1.0", "end")
         self.comp_log.configure(state="disabled")
 
+    def competition_send_code(self):
+        """Envia o codigo para o carro (como a aba Enviar Arquivos). Sem nada
+        selecionado la, envia a pasta veiculo_real inteira."""
+        if not self.selected_files:
+            project_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "")
+            self.selected_files.append(project_dir)
+            self.files_listbox.insert("end", project_dir)
+        self.competition_log_write("📤 Enviando para o carro: " + ", ".join(self.selected_files), "gui")
+        self.send_to_selected()
+
     def run_competition(self):
         """Roda o comando da prova no carro (mesmo caminho do Executar da aba Comandos)."""
         targets = self.get_selected_devices()
         if not targets:
-            messagebox.showinfo("Nenhum alvo", "Nenhum veículo foi detectado. Atualize os IPs e tente novamente.")
+            messagebox.showinfo("Nenhum alvo", "Nenhum veículo foi detectado. Clique em 🔄 Procurar carro.")
             return
         command = self.comp_cmd_text.get("1.0", "end").strip()
         if not command or command.startswith("#"):
@@ -2303,8 +2687,12 @@ class RsyncGUI(tk.Tk):
             except queue.Empty:
                 break
         self.update_plot()
-        self.comp_phase_label.configure(text="INICIANDO", fg="#c80")
-        self.competition_log_write(f"▶ {command}")
+        prova = self.competition_options().get("prova", "1")
+        self.comp_phase_label.configure(text="Iniciando…", fg=self.COMP_WAIT)
+        self.comp_status_label.configure(text="Conectando ao carro e abrindo a câmera.")
+        self.comp_decision_label.configure(text="Decisão: —")
+        self._render_comp_steps(prova)
+        self.competition_log_write(f"▶ {command}", "gui")
         threading.Thread(target=self._run_remote_cmds, args=(targets, [command]), daemon=True).start()
 
     def simulate_competition(self):
@@ -2315,33 +2703,47 @@ class RsyncGUI(tk.Tk):
             messagebox.showerror("Campo inválido", str(error))
             return
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.competition_log_write("🧪 " + " ".join(shlex.quote(part) for part in argv[1:]))
+        self.competition_log_write("🧪 " + " ".join(shlex.quote(part) for part in argv[1:]), "gui")
+        self.comp_status_label.configure(text="Simulando no notebook…")
+
+        def line_tag(line):
+            if "FALHA" in line:
+                return "erro"
+            if COMPETITION_SIM_RE.search(line):
+                return "prova"
+            return "ok" if ": OK" in line else None
 
         def work():
             try:
                 process = subprocess.Popen(argv, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                            text=True)
                 for line in process.stdout:
-                    self.ui(self.competition_log_write, line)
+                    self.ui(self.competition_log_write, line, line_tag(line))
+                    match = COMPETITION_SIM_RE.search(line)
+                    if match:
+                        right, total, hits = match.groups()
+                        self.ui(self.comp_status_label.configure,
+                                text=f"Simulador: {right} de {total} tentativas certas, {hits} toque(s) em cone.")
                 process.wait()
-                self.ui(self.competition_log_write, f"🧪 simulador terminou (código {process.returncode})")
+                self.ui(self.competition_log_write, f"🧪 simulador terminou (código {process.returncode})", "gui")
             except OSError as error:
-                self.ui(self.competition_log_write, f"❌ simulador: {error}")
+                self.ui(self.competition_log_write, f"❌ simulador: {error}", "erro")
 
         threading.Thread(target=work, daemon=True).start()
 
     def _competition_line(self, name, clean_line):
-        """Linhas da prova (main.py) na aba Competicao."""
+        """Linhas da prova (main.py): fase, etapa, situacao e decisao no painel."""
+        decision = parse_competition_decision(clean_line)
+        if decision:
+            self.ui(self.comp_decision_label.configure, text=f"Decisão: {decision}")
         parsed = parse_competition_line(clean_line)
-        if parsed is not None:
-            prova, phase, situation = parsed
-            colors = {"LARGADA": "#c80", "FIM": "#06c", "PARADA_FINAL": "#06c"}
-            self.ui(self.comp_phase_label.configure, text=f"Prova {prova}: {phase}", fg=colors.get(phase, "#0b5"))
-            self.ui(self.comp_status_label.configure, text=situation)
+        if parsed is None:
             return
-        if re.search(r"\bPROVA\s+\d:", clean_line) or "Visao interrompida" in clean_line \
-                or "Traceback" in clean_line or "Error" in clean_line:
-            self.ui(self.competition_log_write, f"[{name.upper()}] {clean_line.strip()}")
+        prova, phase, situation = parsed
+        title, color = COMPETITION_PHASES.get(phase, (phase.replace("_", " ").title(), self.COMP_GO))
+        self.ui(self.comp_phase_label.configure, text=title, fg=color)
+        self.ui(self.comp_status_label.configure, text=situation)
+        self.ui(self._render_comp_steps, prova, phase)
 
     def _build_tab_video(self, parent):
         controls = ttk.Frame(parent)
@@ -3636,6 +4038,8 @@ class RsyncGUI(tk.Tk):
         self.log.insert("end", text + "\n")
         self.log.see("end")
         self.log.configure(state="disabled")
+        if hasattr(self, "comp_log"):  # envio de arquivos e busca do carro tambem na aba Competicao
+            self.competition_log_write(text, "erro" if "❌" in text else "gui")
 
     ########################################
     def clear_cmd_log(self):
@@ -3645,65 +4049,9 @@ class RsyncGUI(tk.Tk):
 
     ########################################
     def cmdlog_write(self, text):
-        self.cmd_log.configure(state="normal")
-
-        ansi_colors = {
-            "30": "ansi_black",
-            "31": "ansi_red",
-            "32": "ansi_green",
-            "33": "ansi_yellow",
-            "34": "ansi_blue",
-            "35": "ansi_magenta",
-            "36": "ansi_cyan",
-            "37": "ansi_white",
-            # cores ANSI brilhantes
-            "90": "ansi_black",
-            "91": "ansi_red",
-            "92": "ansi_green",
-            "93": "ansi_yellow",
-            "94": "ansi_blue",
-            "95": "ansi_magenta",
-            "96": "ansi_cyan",
-            "97": "ansi_white",
-        }
-
-        current_tag = None
-        pos = 0
-
-        for match in ANSI_ESCAPE_RE.finditer(text):
-
-            # texto antes do código ANSI
-            part = text[pos : match.start()]
-
-            if part:
-                if current_tag:
-                    self.cmd_log.insert("end", part, current_tag)
-                else:
-                    self.cmd_log.insert("end", part)
-
-            # interpreta o código ANSI
-            codes = match.group()[2:-1].split(";")
-
-            for code in codes:
-                if code == "0":
-                    current_tag = None
-                elif code in ansi_colors:
-                    current_tag = ansi_colors[code]
-
-            pos = match.end()
-
-        # restante da linha
-        part = text[pos:]
-
-        if part:
-            if current_tag:
-                self.cmd_log.insert("end", part, current_tag)
-            else:
-                self.cmd_log.insert("end", part)
-
-        self.cmd_log.insert("end", "\n")
-        self.cmd_log.see("end")
-        self.cmd_log.configure(state="disabled")
+        write_ansi(self.cmd_log, text)
+        if hasattr(self, "comp_log"):
+            self._comp_mirror(text)
 
     ########################################
     def select_files(self):
@@ -3756,6 +4104,8 @@ class RsyncGUI(tk.Tk):
         self.ui(
             self.active_device_label.config, text="🔍 Procurando veículo...", fg="black"
         )
+        if hasattr(self, "comp_vehicle_label"):
+            self.ui(self.comp_vehicle_label.config, text="🔍 procurando o carro…", fg="#cfd8e3")
 
         # Gera algum tráfego antes de consultar a tabela ARP.
         possible_hosts = ["raspberrypi.local", "raspberrypi"]
@@ -3790,6 +4140,9 @@ class RsyncGUI(tk.Tk):
                 fg=COLORS.get(name, "#00aa00"),
             )
             self.ui(self.log_write, f"🚗 Veículo detectado: {name.upper()} ({ip})")
+            if hasattr(self, "comp_vehicle_label"):
+                self.ui(self.comp_vehicle_label.config, text=f"{CAR_ICON}{name.upper()} · {ip}",
+                        fg=COLORS.get(name, "#7fe0a0") if name != "roxo" else "#c9a0ff")
             self.ui(
                 self.test_device_label.config, text=f"Veículo: {name.upper()} — {ip}"
             )
@@ -3800,6 +4153,8 @@ class RsyncGUI(tk.Tk):
                 fg="#cc0000",
             )
             self.ui(self.log_write, "⚠️ Nenhum veículo encontrado.")
+            if hasattr(self, "comp_vehicle_label"):
+                self.ui(self.comp_vehicle_label.config, text="⚠️ nenhum carro encontrado", fg="#ffb4b4")
             self.ui(
                 self.test_device_label.config, text="Veículo: nenhum veículo encontrado"
             )
@@ -4307,6 +4662,8 @@ echo 'SUCESSO: firmware gravado no Arduino Nano.'"""
                 self.vision_qps_status.configure,
                 text=f"Visão computacional: {self.vision_qps_value:.1f} QPS",
             )
+            if hasattr(self, "comp_qps_label"):
+                self.ui(self.comp_qps_label.configure, text=f"Visão: {self.vision_qps_value:.1f} q/s")
         if "PROVA" in clean_line or "Traceback" in clean_line or "Error" in clean_line:
             self._competition_line(name, clean_line)
         if clean_line.lstrip().startswith("DATA,"):
@@ -4325,6 +4682,8 @@ echo 'SUCESSO: firmware gravado no Arduino Nano.'"""
         updated = self.vision_qps_updated_at
         if updated is None or time.monotonic() - updated > 3.0:
             self.vision_qps_status.configure(text="Visão computacional: — QPS")
+            if hasattr(self, "comp_qps_label"):
+                self.comp_qps_label.configure(text="Visão: — q/s")
         elif self.vision_qps_value is not None:
             self.vision_qps_status.configure(
                 text=f"Visão computacional: {self.vision_qps_value:.1f} QPS"
@@ -4892,6 +5251,8 @@ echo 'SUCESSO: firmware gravado no Arduino Nano.'"""
         self.data_log.insert("end", text + "\n")
         self.data_log.see("end")
         self.data_log.configure(state="disabled")
+        if hasattr(self, "comp_log"):  # coleta de dados tambem na aba Competicao
+            self.competition_log_write(text, "erro" if "❌" in text else "gui")
 
     ########################################
     def _refresh_live_plot(self):

@@ -104,8 +104,9 @@ def roundabout_track(width=.9, island=.85, spacing=.4, access_length=1.6, rng=No
         strips.append((number, (island + .07)*direction, (outer + .03)*direction))
     green = np.asarray(green) + rng.normal(0., noise, (len(green), 2))
     red = np.asarray(red) + rng.normal(0., noise, (len(red), 2))
+    island_count = max(8, int(round(2*math.pi*island/spacing)))
     track = SimpleNamespace(left=green, right=red, decoys=None, decoy_color=None, width=width, island=island,
-                            outer=outer, strips=strips, kind="roundabout")
+                            outer=outer, strips=strips, kind="roundabout", island_count=island_count)
     return track
 
 
@@ -172,7 +173,9 @@ def observe_markers(camera, car, markers, rng, miss=.3):
 # Uma tentativa
 ########################################
 def run(prova, track, aruco_id, settings=None, config_changes=None, seed=0, fps=15., latency=(.12, .18),
-        start_remove_s=1.0, duration=40., trace=False, steer_response=.89, start_gap=.25):
+        start_remove_s=1.0, duration=40., trace=False, steer_response=.89, start_gap=.25, hide_island=False):
+    """hide_island (prova 2): a camera nunca ve os cones verdes da ilha, so a borda de fora
+    e os acessos (pior caso da camera estreita)."""
     import main as vehicle_main
 
     rng = np.random.default_rng(seed)
@@ -206,6 +209,12 @@ def run(prova, track, aruco_id, settings=None, config_changes=None, seed=0, fps=
     car = SimCar(pose, rng, coast=.75, steer_response=steer_response, model_response=float(
         config.get("steering_response", 1.)), gyro=True, steer_delay=.16)
     all_cones = np.vstack([track.left, track.right])
+    seen_track = track
+    island_frames = circling_frames = 0
+    if track.kind == "roundabout":
+        island_cones = track.left[:track.island_count]
+        if hide_island:
+            seen_track = SimpleNamespace(**{**vars(track), "left": track.left[track.island_count:]})
     pending, observation = [], None
     next_capture, last_capture, scan = 0., None, 0
     rows, hits, last_hit, hit_phases = [], 0, False, []
@@ -221,7 +230,10 @@ def run(prova, track, aruco_id, settings=None, config_changes=None, seed=0, fps=
         poses.append(now, *car.odo)
         if now >= next_capture:
             motion = poses.delta(last_capture, now) if last_capture is not None else None
-            green, red = camera.observe(car, track)
+            green, red = camera.observe(car, seen_track)
+            if track.kind == "roundabout" and controller.phase == "CIRCULANDO":
+                circling_frames += 1
+                island_frames += bool(np.any(visible(camera, _local(island_cones, car.front, car.th), near=.2)))
             cone_ground = (tuple(map(tuple, green)), tuple(map(tuple, red)))
             green_left, info, flipped = sides.update(green, red, estimator, True)
             if flipped:
@@ -306,7 +318,8 @@ def run(prova, track, aruco_id, settings=None, config_changes=None, seed=0, fps=
     result = dict(prova=prova, aruco=aruco_id, seed=seed, finished=finished_at is not None,
                   time_s=(finished_at or car.t) - start_remove_s, hits=hits, min_gap_m=float(min_gap),
                   phase=controller.phase, decision=controller.decision, strips=controller.counter.count,
-                  trigger=controller.exit_trigger, messages=messages, hit_phases=hit_phases)
+                  trigger=controller.exit_trigger, messages=messages, hit_phases=hit_phases,
+                  island_seen=(island_frames/circling_frames if circling_frames else math.nan))
     if track.kind == "fork":
         result.update(_fork_result(track, car))
     else:
@@ -383,6 +396,8 @@ def main(argv=None):
                         help="Ajuste de CompetitionSettings (ex.: exit_lead_m=0.4)")
     parser.add_argument("--config", action="append", default=[], metavar="CHAVE=VALOR",
                         help="Ajuste do main.parameters (ex.: stanley_gain=2.0)")
+    parser.add_argument("--sem-ilha", action="store_true",
+                        help="Prova 2: a camera nunca ve a ilha (so a borda de fora e os acessos)")
     parser.add_argument("--plot", help="Figura com as trajetorias (PNG)")
     parser.add_argument("--verbose", action="store_true", help="Mensagens da prova de cada tentativa")
     args = parser.parse_args(argv)
@@ -399,7 +414,7 @@ def main(argv=None):
                      else roundabout_track(width=args.largura, island=args.raio_ilha, spacing=args.espacamento,
                                            rng=rng))
             result = run(args.prova, track, aruco_id, settings, changes, seed=seed, trace=bool(args.plot),
-                         start_gap=args.largada_borda)
+                         start_gap=args.largada_borda, hide_island=args.sem_ilha)
             results.append(result)
             if args.prova == 1:
                 expected = {1: "esquerda", 2: "direita"}[aruco_id]
@@ -413,6 +428,7 @@ def main(argv=None):
                       f" tempo={result['exit_time_s'] - 1.0:.1f}s toques={result['hits']}"
                       f" folga min={100*result['min_gap_m']:.0f}cm faixas={result['strips']}"
                       f" gatilho='{result['trigger']}' fase={result['phase']}"
+                      f" ilha vista={100*result['island_seen']:.0f}%"
                       + (f" toques em {result['hit_phases']}" if result['hit_phases'] else ""))
             if args.verbose or not ok:
                 for when, message in result["messages"]:
