@@ -707,7 +707,7 @@ class RoundaboutModel:
         tiver largura plausivel, 0,45-1,8 m), ou meia largura para dentro da borda."""
         if math.isfinite(self.inner) and .45 <= self.outer - self.inner <= 1.8:
             return (self.inner + self.outer)/2
-        return self.outer - float(np.clip(width, .5, 1.6))/2
+        return self.outer - float(np.clip(width, .5, 2.2))/2
 
     def angle_of(self, point):
         return math.atan2(point[1] - self.center[1], point[0] - self.center[0])
@@ -867,6 +867,7 @@ class CompetitionSettings:
     wrong_way_speed: float = .7
     mouth_after_m: float = 2.0
     guard_gap_m: float = .38
+    ring_guard_gain: float = 1.5   # prova 2: m de raio por m de invasao da folga
     guard_range_m: float = 1.2
     guard_max_m: float = .25
     fork_lookahead: float = .55     # mira a esta fracao da distancia ate a ponta (menor = vira mais forte)
@@ -1086,6 +1087,7 @@ class CompetitionController:
         s = self.settings
         th = pose[2] if pose is not None else None
         self.pose_now = pose
+        self.observation_now = observation
         self.curvature_now = float(curvature) if math.isfinite(curvature) else 0.
         self._track_motion(th, speed, dt)
         wanted = tuple(BRANCH_IDS) if s.prova == 1 else EXIT_IDS
@@ -1133,10 +1135,20 @@ class CompetitionController:
         return CompetitionCommand(self.phase, override=(0., s.final_blind_speed), keep=self.target)
 
     @staticmethod
-    def _seen_cones(observation):
-        """(verdes, vermelhos) do quadro, Nx2 no eixo dianteiro (x frente, y esquerda)."""
+    def _seen_cones(observation, ground_fallback=False):
+        """(verdes, vermelhos) do quadro, Nx2 no eixo dianteiro (x frente, y esquerda).
+        ground_fallback: sem o debug da visao usa cone_ground (so a guarda da rotatoria)."""
         debug = getattr(observation, "debug", None) or {}
         detection = debug.get("detection") or {}
+        ground = getattr(observation, "cone_ground", None)
+        if ground_fallback and not detection and ground:
+            # sem o debug da visao (simulador, visao sem log): cones do estimador
+            def from_ground(points):
+                try:
+                    return np.asarray(points, float).reshape(-1, 2)
+                except (TypeError, ValueError):
+                    return np.empty((0, 2))
+            return from_ground(ground[0]), from_ground(ground[1])
         def get(color):
             points = (detection.get(color) or {}).get("m") or []
             try:
@@ -1166,13 +1178,13 @@ class CompetitionController:
                 best = tip
         return best
 
-    def _cone_guard(self, observation, reach=None):
+    def _cone_guard(self, observation, reach=None, ground_fallback=False):
         """Deslocamento (m, esquerda +) que afasta o carro de um cone de borda perto
         demais: verde a esquerda com y < guard_gap_m, vermelho a direita com -y < guard_gap_m."""
         s = self.settings
         if s.guard_gap_m <= 0. or observation is None:
             return 0.
-        green, red = self._seen_cones(observation)
+        green, red = self._seen_cones(observation, ground_fallback)
         # lado de cada cone em relacao ao arco que o carro esta fazendo (nao a reta):
         # dentro de uma curva os cones da borda de dentro ficam perto do eixo a frente
         kappa = float(np.clip(getattr(self, "curvature_now", 0.), -.8, .8))
@@ -1596,6 +1608,14 @@ class CompetitionController:
                              exit_number, pose, messages)
             return None
         lane = self.model.lane_radius(self._lane_width())
+        # Guarda: cone da borda de fora (direita) perto demais encolhe o raio-alvo na hora. Sem a ilha o circulo ajustado so pela
+        # borda de fora saiu ~10% pequeno no simulador e o carro raspava a borda de
+        # fora na boca dos acessos (03/12).
+        # So para DENTRO: os cones verdes de um acesso aparecem a esquerda na boca dele
+        # e empurravam o carro para a borda de fora (simulador, 03/12).
+        guard = max(0., self._cone_guard(getattr(self, "observation_now", None), ground_fallback=True))
+        if guard:
+            lane = max(.5, lane - s.ring_guard_gain*guard)
         target = min(s.roundabout_speed, math.sqrt(max(s.roundabout_accel, .1)*lane))
         if (start - ring)*rho < .5:
             target = min(target, s.exit_speed)  # ja desacelerando para a manobra
