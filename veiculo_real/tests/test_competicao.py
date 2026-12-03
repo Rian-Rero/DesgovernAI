@@ -194,6 +194,27 @@ class RoundaboutModelTests(unittest.TestCase):
 
 
 class ControllerTests(unittest.TestCase):
+    def test_prova1_drives_straight_until_the_first_cones_appear(self):
+        controller = CompetitionController({"prova": 1})
+        t, pose = 0., (0., 0., 0.)
+        for _ in range(20):
+            controller.update(t, pose, 0., .02, .25, True)
+            t += .05
+        lost = SimpleNamespace(errors=None)
+        for _ in range(10):
+            command = controller.update(t, pose, .5, .05, 4., True, observation=lost)
+            t += .05
+        self.assertEqual(command.override, (0., controller.settings.start_blind_speed))
+        command = controller.update(t, pose, .5, .05, 4., True, observation=SimpleNamespace(errors=(0., 0.)))
+        self.assertIsNone(command.override)
+        command = controller.update(t, pose, .5, .05, 4., True, observation=lost)
+        self.assertIsNone(command.override)   # ja viu o corredor: nao volta a andar cego
+
+    def test_prova1_speed_caps_leave_the_straights_fast(self):
+        settings = CompetitionController({"prova": 1}).settings
+        self.assertGreaterEqual(settings.fork_approach_speed, 1.5)
+        self.assertGreaterEqual(settings.branch_speed, 1.2)
+
     def test_prova1_waits_for_start_then_chooses_branch_and_arms_stop(self):
         controller = CompetitionController({"prova": 1, "default_branch": "esquerda"})
         t, pose = 0., (0., 0., 0.)

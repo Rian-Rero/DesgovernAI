@@ -846,9 +846,18 @@ class CompetitionSettings:
     fork_pass_m: float = .75        # passa a esta distancia lateral da ponta
     fork_speed: float = .8
     fork_lookahead: float = .55     # mira a esta fracao da distancia ate a ponta (menor = vira mais forte)
-    fork_approach_speed: float = 1.0  # teto entre a placa lida e a ponta do Y (chega devagar para virar)
+    # Teto entre a placa lida e a ponta do Y. A placa e lida ja na largada, entao
+    # vale para toda a reta: 1,0 deixou a prova inteira a 1 m/s (03/12). A ponta
+    # aparece a ~2,8 m: de 1,5 para fork_speed cabe com folga (~0,8 m a 0,85 m/s^2).
+    fork_approach_speed: float = 1.5
     fork_max_m: float = 3.0         # manobra encerra depois deste percurso
-    branch_speed: float = 1.0       # teto depois do Y (ramo final ate o PARE): para sem bater na placa
+    # Teto depois do Y ate o PARE: a placa (13 cm) so e vista a 2,0-2,7 m (03/12);
+    # de 1,2 m/s o perfil de aproximacao para antes dela com folga.
+    branch_speed: float = 1.2
+    # Largada cega: sem nenhum corredor desde a largada (carro longe dos primeiros
+    # cones, o detector so procura perto), anda reto devagar ate achar os cones.
+    start_blind_m: float = 3.0
+    start_blind_speed: float = .5
     stop_armed_from_start: bool = True   # PARE (ID 0) valendo desde a largada, mesmo sem ver o giro do ramo
     # Prova 2
     default_exit: int = 1        # sem placa vista ate entrar na rotatoria
@@ -965,6 +974,7 @@ class CompetitionController:
         self.fork_tip = None      # ponta do Y no referencial da odometria (eixo dianteiro)
         self.fork_from = None
         self.fork_done = False
+        self.corridor_seen = False
         self.fork_pass = None   # meia distancia ponta-borda de fora, quando as duas aparecem
         self.pose_now = None
         self.armed_sign_ids = ({0} if self.settings.prova == 1 and self.settings.stop_armed_from_start
@@ -1129,6 +1139,23 @@ class CompetitionController:
                 best = tip
         return best
 
+    def _start_blind(self, observation, messages):
+        """Sem corredor nenhum desde a largada: reto devagar ate os cones aparecerem."""
+        s = self.settings
+        if self.corridor_seen or observation is None:
+            return None
+        if getattr(observation, "errors", None) is not None:
+            self.corridor_seen = True
+            return None
+        if s.start_blind_m <= 0. or self.odometer > s.start_blind_m:
+            return None
+        if not getattr(self, "_start_blind_said", False):
+            self._start_blind_said = True
+            messages.append(f"largada: nenhum cone a vista; seguindo reto a {s.start_blind_speed:.1f} m/s"
+                            f" ate achar o corredor (no maximo {s.start_blind_m:.1f} m)")
+        self.status = f"Largada cega: procurando os cones ({self.odometer:.1f}/{s.start_blind_m:.1f} m)"
+        return CompetitionCommand(self.phase, override=(0., s.start_blind_speed), keep=self.target)
+
     def _fork(self, side, observation, messages):
         """Manobra da bifurcacao: com o ramo decidido, ao ver a ponta do Y, mira
         fork_pass_m ao lado dela (lado da placa) ate o giro do ramo ser visto."""
@@ -1208,6 +1235,9 @@ class CompetitionController:
         blind = self._final_blind(sign_state, observation, messages)
         if blind is not None:
             return blind
+        start = self._start_blind(observation, messages)
+        if start is not None:
+            return start
         fork = self._fork(side, observation, messages)
         if fork is not None:
             return fork
