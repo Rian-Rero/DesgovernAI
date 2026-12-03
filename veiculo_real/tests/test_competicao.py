@@ -217,6 +217,63 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(controller.locked)
         self.assertEqual(controller.armed_sign_ids, {0})
 
+    def test_prova1_drives_blind_to_the_located_stop_sign_when_the_cones_end(self):
+        """Cones acabam antes da placa ID 0 (CoppeliaSim, simulador_prova1): segue reto
+        ate a placa parar o carro, em vez de parar 0,8 m depois do ultimo cone."""
+        controller = CompetitionController({"prova": 1, "final_blind_m": 1.})
+        controller.phase, controller.locked, controller.last_th = "PERCURSO", True, 0.
+        lost = SimpleNamespace(errors=None)
+        seeing = SimpleNamespace(errors=(0., 0., 0.))
+        t, pose = 0., (0., 0., 0.)
+        command = controller.update(t, pose, .5, .02, 4., False, observation=seeing, sign_state="APROXIMANDO")
+        self.assertIsNone(command.override)          # com cones: o seguidor
+        command = controller.update(t, pose, .5, .02, 4., False, observation=lost, sign_state="LIVRE")
+        self.assertIsNone(command.override)          # placa ainda nao localizada: nao anda as cegas
+        command = controller.update(t, pose, .3, .02, 4., False, observation=lost, sign_state="APROXIMANDO")
+        self.assertEqual(command.override, (0., .3))
+        self.assertTrue(any("cones acabaram" in m for m in command.messages))
+        for _ in range(200):                         # 0,3 m/s x 0,02 s: passa de 1 m
+            t += .02
+            command = controller.update(t, pose, .3, .02, 4., False, observation=lost, sign_state="APROXIMANDO")
+        self.assertIsNone(command.override)          # limite final_blind_m
+        self.assertIn("esgotada", command.status)
+        command = controller.update(t, pose, .3, .02, 4., False, observation=lost, sign_state="PARADO")
+        self.assertEqual(controller.phase, "PARADA_FINAL")
+        self.assertIsNone(command.override)
+        with self.assertRaises(ValueError):
+            CompetitionController({"prova": 1, "final_blind_m": -1.})
+
+    def test_prova2_follows_the_access_until_its_cones_end(self):
+        """Regra 4.6: o tempo para quando o carro cruza INTEIRO a chegada, no fim do
+        acesso. Segue os cones do acesso e anda past_cones_m depois que eles acabam
+        (antes parava 1 m depois da manobra, no meio do acesso)."""
+        controller = CompetitionController({"prova": 2, "default_exit": 1})
+        controller.phase, controller.last_th = "POS_SAIDA", 0.
+        seeing, lost = SimpleNamespace(errors=(0., 0., 0.)), SimpleNamespace(errors=None)
+        t, pose = 0., (0., 0., 0.)
+        for _ in range(250):                          # 0,6 m/s x 5 s = 3 m vendo os cones
+            command = controller.update(t, pose, .6, .02, 4., False, observation=seeing)
+            t += .02
+        self.assertEqual(controller.phase, "POS_SAIDA")
+        self.assertIsNone(controller.access_end)
+        travelled = []
+        for _ in range(200):
+            command = controller.update(t, pose, .6, .02, 4., False, observation=lost)
+            t += .02
+            if controller.phase != "POS_SAIDA":
+                break
+            travelled.append(controller.odometer)
+        self.assertEqual(controller.phase, "PARANDO")
+        self.assertAlmostEqual(travelled[-1] - controller.access_end, controller.settings.past_cones_m, delta=.03)
+        self.assertTrue(any("fim dos cones" in m for m in command.messages) or controller.access_end is not None)
+        cap = CompetitionController({"prova": 2, "after_exit_m": 2.})
+        cap.phase, cap.last_th = "POS_SAIDA", 0.
+        for _ in range(250):                          # sem fim dos cones: para no maximo
+            cap.update(t, pose, .6, .02, 4., False, observation=seeing)
+        self.assertEqual(cap.phase, "PARANDO")
+        with self.assertRaises(ValueError):
+            CompetitionController({"prova": 2, "past_cones_m": -1.})
+
     def test_prova2_uses_default_exit_and_enters_turning_right(self):
         controller = CompetitionController({"prova": 2, "default_exit": 3})
         t = 0.

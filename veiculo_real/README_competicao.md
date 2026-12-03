@@ -93,6 +93,14 @@ A regra é que o carro só pode sair quando o ultrassom detectar a retirada do o
 4. A parada final usa a lógica de PARE que já existia: aproximação suave e frente do carro a
    "Parar antes da placa PARE" (15 cm) da placa. O carro fica parado 3,5 s e a missão termina sozinha
    (a regra pede 3 s imóvel).
+5. **Cones acabam antes da placa** (área de parada depois do último cone): com o PARE já localizado,
+   o carro segue reto a 0,3 m/s até a placa pará-lo, por no máximo 2 m (`final_blind_m`). Antes, o
+   seguidor parava 0,8 m depois do último cone, fim da memória do corredor, antes da placa. No
+   CoppeliaSim isso deixou o carro 0,76 m antes do ponto de parada e sem a fase de parada final.
+
+Leituras do PARE: uma leitura bem mais de perto (cerca de 0,6× a distância) que discorda mais de 1 m
+da estimativa agora substitui a estimativa. Antes, a primeira leitura, de longe (12 px a ~7 m),
+travava a posição da placa e as leituras de perto eram descartadas como "outra placa".
 
 Simulador: 29 de 30 tentativas certas (ramo e parada na área) e nenhum toque, em larguras de 0,8 a
 1,2 m e a 2 m/s.
@@ -132,8 +140,11 @@ isso a prova 2 usa um **modelo geométrico da rotatória**, feito para enxergar 
    - a contagem de faixas cruzadas aparece no status, para conferir.
 6. **Manobra de saída**: começa asin(r/(ρ + r)) antes do ângulo da saída, mais a "antecipação". É o
    ponto em que um arco de raio r à direita termina tangente ao eixo do acesso. O carro vira até
-   apontar para fora no acesso e segue a reta dele por "Andar depois de sair" m. Depois para e a
-   missão termina.
+   apontar para fora no acesso e segue a reta dele **até os cones do acesso acabarem**, mais 1,0 m
+   (`past_cones_m`; o fim dos cones é percebido ~0,6 m antes do último cone), para cruzar inteiro a linha de chegada. A regra 4.6 diz que o tempo só para
+   quando o carro cruza completamente a linha de chegada da saída. "Andar depois de sair" passou a
+   ser o máximo (5 m). Depois o carro para e a missão termina. Antes, ele parava 1 m depois da
+   manobra, no meio do acesso de 3 m da cena do CoppeliaSim.
 
 Simulador:
 
@@ -214,6 +225,31 @@ imagem.
 O simulador usa o mesmo código do carro (controlador, filtro de ramo, estimador, seguidor, placas)
 com o carro cinemático de `tools/pista_virtual.py`: atraso de direção de 0,16 s, resposta de 0,89,
 câmera a 15 q/s e cones com ruído e falhas.
+
+## CoppeliaSim (cenas da competição)
+
+`tools/coppelia_competicao.py` roda as cenas `simulador_prova1.ttt` e `simulador_prova2.ttt` com o
+código do carro: visão real na imagem renderizada (cones, ArUco, faixa amarela), estimador,
+seguidor, placas e `CompetitionController`. A física é a do CoppeliaSim e a odometria é a pose da
+cena. Mede toques (folga da carroceria até cada cone), cones deslocados, a área de parada (prova 1)
+e a saída tomada (prova 2).
+
+```bash
+sleep infinity | QT_QPA_PLATFORM=xcb /opt/CoppeliaSim/coppeliaSim.sh -h ~/Downloads/simulador_prova2.ttt
+```
+
+```bash
+python3 tools/coppelia_competicao.py --prova 2 --set competition.start_gap_m=1.17 --video p2.mp4 --plot p2.png
+```
+
+A câmera é calibrada com o carro andando reto (`--calibracao andando`, o padrão). O carro da cena
+"agacha" na suspensão em movimento: a câmera fica cerca de 1,6 grau menos inclinada que parada, e
+com a calibração parada os cones a 3 m saíam até 1 m perto demais. Na prova 2, o círculo saiu com
+R 2,45 m e centro 1,8 m fora (o real é 3,79 m). Com a calibração andando, saiu com R 3,76 m e
+centro a 3 cm do real.
+
+**No carro real vale o mesmo: calibre a câmera com o carro na postura em que ele anda.** Se o
+chassi abaixa ou levanta a frente andando, a calibração parada erra a distância dos cones longe.
 
 ## O que NÃO foi testado no carro
 

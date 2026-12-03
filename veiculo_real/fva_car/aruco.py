@@ -35,6 +35,7 @@ STILL_SPEED = .05      # m/s: abaixo disto o carro esta parado (conta hold_s)
 STILL_TIMEOUT_S = 3.   # s: sem chegar a STILL_SPEED, conta hold_s depois disto
 APPROACH_CRAWL_S = .6  # s em approach_speed no fim do perfil de aproximacao
 DISTINCT_SIGN_M = 1.0  # tolerancia da localizacao de leituras da mesma placa
+REPLACE_WEIGHT = 3.    # leitura discordante que pesa isto x o acumulado substitui (de perto)
 # Outra placa de mesmo ID so depois de o carro andar isto desde a liberacao
 # (odometria). Zip 10 de 01/12: saindo da curva fechada, a MESMA placa, vista de
 # outro angulo, ficou a mais de 1 m da posicao estimada antes e o carro parou
@@ -201,7 +202,13 @@ class SignController:
         return np.array([fx + c*marker.x - s*marker.y, fy + s*marker.x + c*marker.y])
 
     def _remember(self, marker, world):
-        """Combina leituras da mesma placa; de perto a localizacao pesa mais."""
+        """Combina leituras da mesma placa; de perto a localizacao pesa mais.
+
+        Leitura a mais de DISTINCT_SIGN_M da estimativa: descartada (outra placa),
+        a nao ser que seja bem mais de perto (peso > REPLACE_WEIGHT x o acumulado:
+        ~0,6x a distancia) e a frente (|y| ate max_lateral_m): ai a primeira leitura,
+        de longe, e que estava errada e a de perto a substitui. Antes a primeira
+        leitura (placa com 12 px a ~7 m) travava a parada no lugar errado."""
         if world is None:
             return
         weight = 1./max(math.hypot(marker.x, marker.y), .5)**2
@@ -210,6 +217,9 @@ class SignController:
         elif np.linalg.norm(world - self.sign_world) < DISTINCT_SIGN_M:
             self.sign_world = (self.sign_weight*self.sign_world + weight*world)/(self.sign_weight + weight)
             self.sign_weight += weight
+        elif weight > REPLACE_WEIGHT*self.sign_weight and (
+                self.max_lateral_m is None or abs(marker.y) <= self.max_lateral_m):
+            self.sign_world, self.sign_weight = world, weight
 
     def _relative_position(self, pose):
         if self.sign_world is None or pose is None:

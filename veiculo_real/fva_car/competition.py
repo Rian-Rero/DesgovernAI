@@ -835,6 +835,12 @@ class CompetitionSettings:
     fork_turn_deg: float = 25.   # giro para o lado escolhido que confirma o ramo (trava e arma o PARE)
     final_hold_s: float = 3.5    # parado na area antes de encerrar (regra: 3 s)
     final_max_lateral_m: float = .7  # placa ID 0 aceita so se estiver a frente
+    # Aproximacao cega: PARE (ID 0) ja localizado e os cones acabaram antes dele
+    # (a area de parada fica depois do ultimo cone): segue reto ate a placa parar o
+    # carro, no maximo isto (m). Sem ela o seguidor parava 0,8 m depois do ultimo
+    # cone (fim da memoria), antes da placa (CoppeliaSim, simulador_prova1). 0 desliga.
+    final_blind_m: float = 2.
+    final_blind_speed: float = .3
     # Prova 2
     default_exit: int = 1        # sem placa vista ate entrar na rotatoria
     entry_speed: float = .6
@@ -855,7 +861,12 @@ class CompetitionSettings:
     exit_radius_m: float = 1.15     # raio da curva de saida (o minimo do carro e ~1,1 m)
     exit_turn_deg: float = 65.      # sem o circulo: quanto virar na saida
     exit_speed: float = .6
-    after_exit_m: float = 1.0       # anda isto depois da manobra de saida e para
+    # Depois da manobra de saida: segue o acesso ate os cones dele acabarem e anda
+    # mais past_cones_m (regra 4.6: o tempo so para quando o carro cruza INTEIRO a
+    # linha de chegada, no fim do acesso), no maximo after_exit_m. Antes parava 1 m
+    # depois da manobra, no meio do acesso (CoppeliaSim, simulador_prova2: acesso de 3 m).
+    after_exit_m: float = 5.0
+    past_cones_m: float = 1.  # o fim e detectado ~0,6 m antes do ultimo cone (camera nao ve perto)
     strip_s_min: int = 45
 
     @classmethod
@@ -875,6 +886,10 @@ class CompetitionSettings:
             raise ValueError("count_mode deve ser faixa, odometria ou ambos")
         if not 0. <= settings.start_gap_m <= 3.:
             raise ValueError("start_gap_m deve estar entre 0 e 3 m")
+        if not 0. <= settings.after_exit_m <= 10. or not 0. <= settings.past_cones_m <= 3.:
+            raise ValueError("after_exit_m deve estar entre 0 e 10 m e past_cones_m entre 0 e 3 m")
+        if not 0. <= settings.final_blind_m <= 5. or not 0. < settings.final_blind_speed <= 1.:
+            raise ValueError("final_blind_m deve estar entre 0 e 5 m e final_blind_speed entre 0 e 1 m/s")
         return settings
 
     @property
@@ -926,6 +941,7 @@ class CompetitionController:
         self.heading = 0.             # rumo acumulado desde a largada (rad, esquerda +)
         self.last_th = None
         self.odometer = 0.
+        self.blind_from = None   # odometro do inicio da aproximacao cega (prova 1)
         self.resets = 0
         self.keep = None
         self.started_at = None
@@ -933,6 +949,7 @@ class CompetitionController:
         self.min_heading = 0.
         self.maneuver_heading = 0.
         self.maneuver_odometer = 0.
+        self.access_end = None    # odometro em que os cones do acesso acabaram (prova 2)
         self.still_since = None
         self.exit_trigger = ""
         self.last_strip_ahead = math.inf
@@ -1038,12 +1055,31 @@ class CompetitionController:
                                else "Largada: esperando o obstaculo aparecer a frente")
                 command = CompetitionCommand(self.phase, hold=True)
         if command is None:
-            command = (self._prova1(now, speed, sign_state, messages) if s.prova == 1
+            command = (self._prova1(now, speed, sign_state, messages, observation) if s.prova == 1
                        else self._prova2(now, pose, speed, observation, pose_at, curvature, messages))
         return replace(command, messages=tuple(messages), status=self.status, phase=self.phase)
 
     # ---- prova 1: bifurcacao
-    def _prova1(self, now, speed, sign_state, messages):
+    def _final_blind(self, sign_state, observation, messages):
+        """Reto ate o PARE ja localizado quando o corredor acabou (cones antes da area)."""
+        s = self.settings
+        lost = observation is not None and getattr(observation, "errors", None) is None
+        if not (self.locked and s.final_blind_m > 0. and sign_state == "APROXIMANDO" and lost):
+            if self.blind_from is not None and not lost:
+                self.blind_from = None
+            return None
+        if self.blind_from is None:
+            self.blind_from = self.odometer
+            messages.append("cones acabaram antes da placa de PARE: seguindo reto ate ela"
+                            f" (no maximo {s.final_blind_m:.1f} m)")
+        travelled = self.odometer - self.blind_from
+        if travelled > s.final_blind_m:
+            self.status = f"Aproximacao cega esgotada ({travelled:.1f} m): parado sem ver cones"
+            return CompetitionCommand(self.phase, keep=self.target)   # o seguidor, sem cones, para
+        self.status = f"Aproximacao cega ate o PARE ({travelled:.2f}/{s.final_blind_m:.1f} m)"
+        return CompetitionCommand(self.phase, override=(0., s.final_blind_speed), keep=self.target)
+
+    def _prova1(self, now, speed, sign_state, messages, observation=None):
         s = self.settings
         side = self.target
         sign = 1. if side == "esquerda" else -1.
@@ -1069,6 +1105,9 @@ class CompetitionController:
                     return CompetitionCommand(self.phase, hold=True, finished=True)
             self.status = "Parada final na placa ID 0"
             return CompetitionCommand(self.phase, keep=keep)
+        blind = self._final_blind(sign_state, observation, messages)
+        if blind is not None:
+            return blind
         source = self.decision_source or "padrao (placa ainda nao vista)"
         self.status = (f"Percurso: ramo da {side} ({source})"
                        + (" | ramo tomado, PARE armado" if self.locked else ""))
@@ -1160,11 +1199,15 @@ class CompetitionController:
         access = self._access_line()
         if self.phase == "POS_SAIDA":
             travelled = self.odometer - self.maneuver_odometer
-            if travelled >= s.after_exit_m:
+            self._watch_access_end(observation, pose, travelled, messages)
+            past = self.odometer - self.access_end if self.access_end is not None else -math.inf
+            if travelled >= s.after_exit_m or past >= s.past_cones_m:
                 self._set_phase("PARANDO", now, messages)
                 self.still_since = None
             else:
-                self.status = f"Saida {exit_number}: seguindo o acesso ({travelled:.2f}/{s.after_exit_m:.2f} m)"
+                self.status = (f"Saida {exit_number}: seguindo o acesso ({travelled:.2f}/{s.after_exit_m:.2f} m)"
+                               + (f" | cones acabaram, mais {max(0., s.past_cones_m - past):.2f} m"
+                                  if self.access_end is not None else ""))
                 if access is not None and pose is not None:
                     steer = line_pursuit(pose, *access, .6, self.wheelbase, self.response, self.max_steer)
                     return CompetitionCommand(self.phase, override=(steer, s.exit_speed))
@@ -1238,6 +1281,23 @@ class CompetitionController:
         elif self.exit_angle_source != "faixa amarela":
             self.exit_angle, self.exit_angle_source = nominal, "90 graus por saida"
         return self.exit_angle
+
+    def _watch_access_end(self, observation, pose, travelled, messages):
+        """Marca o fim dos cones do acesso: corredor perdido (sem cones a frente) ja
+        fora da rotatoria (circulo + 0,8 m) ou, sem o circulo, depois de 1 m."""
+        if self.access_end is not None or observation is None:
+            return
+        if getattr(observation, "errors", None) is not None:
+            return
+        if self.model.ready and pose is not None:
+            front = np.array([pose[0] + self.wheelbase*math.cos(pose[2]), pose[1] + self.wheelbase*math.sin(pose[2])])
+            outside = float(np.linalg.norm(front - np.asarray(self.model.center, float))) >= self.model.outer + .8
+        else:
+            outside = travelled >= 1.
+        if outside:
+            self.access_end = self.odometer
+            messages.append(f"fim dos cones do acesso ({travelled:.2f} m depois da manobra):"
+                            f" andando mais {self.settings.past_cones_m:.2f} m para cruzar a chegada")
 
     def _access_line(self):
         """(origem, direcao) da reta do acesso da saida pedida, ou None sem o circulo."""

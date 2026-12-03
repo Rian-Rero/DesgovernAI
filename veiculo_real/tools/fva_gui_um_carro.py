@@ -276,7 +276,7 @@ COMPETITION_DEFAULTS = {
     "entry_radius": "1.0",     # --entrada-raio
     "exit_lead": "0.10",       # --saida-antecipa
     "exit_radius": "1.15",     # --saida-raio
-    "after_exit": "1.0",       # --apos-saida
+    "after_exit": "5.0",       # --apos-saida (maximo; para 1 m depois do fim dos cones do acesso)
     "count": "ambos",          # --contagem
     "strip_sat": "45",         # --faixa-saturacao
     "circle": True,            # False: --sem-circulo
@@ -2479,7 +2479,8 @@ class RsyncGUI(tk.Tk):
                          hint="bate no cone antes do acesso → diminua; passa do acesso → aumente")
         self._comp_field(card, 17, "Raio da curva de saída", v["exit_radius"], unit="m",
                          hint="o mínimo do carro é ~1,1 m")
-        self._comp_field(card, 18, "Andar depois de sair", v["after_exit"], unit="m")
+        self._comp_field(card, 18, "Andar depois de sair (máx.)", v["after_exit"], unit="m",
+                         hint="para 1 m depois de os cones do acesso acabarem")
         self._comp_section(card, 19, "Visão")
         self._comp_field(card, 20, "Saturação mínima da faixa amarela", v["strip_sat"],
                          hint="0 a 255. A faixa não vira linha azul no vídeo → diminua")

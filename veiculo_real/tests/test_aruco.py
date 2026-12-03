@@ -227,6 +227,30 @@ class StopSignTests(unittest.TestCase):
             SignController({1: 'voar'})
 
 
+class SignLocationTests(unittest.TestCase):
+    def _signs(self):
+        signs = SignController({0: "pare"}, confirm_frames=1, max_lateral_m=.7)
+        signs.state, signs.marker_id = "APROXIMANDO", 0
+        return signs
+
+    def test_closer_reading_replaces_a_wrong_far_estimate(self):
+        """Primeira leitura de longe (12 px a ~7 m) errada em 2 m: as de perto, que
+        discordam mais de 1 m, eram descartadas e o carro parava longe da placa."""
+        signs = self._signs()
+        signs._remember(Marker(0, 0, 0, 12, 4.6, 0.), np.array([4.6, 0.]))
+        signs._remember(Marker(0, 0, 0, 30, 2.5, 0.), np.array([6.9, 0.]))    # de perto, a 2,5 m
+        np.testing.assert_allclose(signs.sign_world, [6.9, 0.])
+        signs._remember(Marker(0, 0, 0, 30, 2.4, 0.), np.array([6.95, 0.]))   # concorda: media
+        self.assertAlmostEqual(signs.sign_world[0], 6.92, delta=.03)
+
+    def test_far_or_lateral_disagreeing_reading_is_still_ignored(self):
+        signs = self._signs()
+        signs._remember(Marker(0, 0, 0, 30, 2., 0.), np.array([2., 0.]))
+        signs._remember(Marker(0, 0, 0, 12, 4., 0.), np.array([4., 0.]))      # mais longe: outra placa
+        signs._remember(Marker(0, 0, 0, 40, .8, 2.), np.array([.8, 2.]))      # perto, mas ao lado
+        np.testing.assert_allclose(signs.sign_world, [2., 0.])
+
+
 class SideSignTests(unittest.TestCase):
     """Placa AO LADO: posicao pela imagem, lembrada pela odometria depois que sai da vista."""
     def test_stops_with_the_front_beside_the_sign(self):

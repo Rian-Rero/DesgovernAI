@@ -1891,7 +1891,8 @@ def main():
                        help="Prova 2: comeca a sair com a faixa a M do eixo dianteiro")
     prova.add_argument("--saida-raio", type=float, metavar="M", help="Prova 2: raio da curva de saida (m)")
     prova.add_argument("--saida-angulo", type=float, metavar="G", help="Prova 2: graus a direita na saida")
-    prova.add_argument("--apos-saida", type=float, metavar="M", help="Prova 2: anda M depois da saida e para")
+    prova.add_argument("--apos-saida", type=float, metavar="M", help="Prova 2: anda no maximo M depois da manobra de saida (padrao 5; para antes, "
+                       "1 m depois de os cones do acesso acabarem)")
     prova.add_argument("--contagem", choices=("faixa", "odometria", "ambos"),
                        help="Prova 2: contar saidas pelas faixas amarelas, pela odometria ou ambos (padrao)")
     prova.add_argument("--faixa-saturacao", type=int, metavar="S",
@@ -2055,7 +2056,7 @@ def main():
                 (args.saida_antecipa, "exit_lead_m", -.5, 2., "--saida-antecipa"),
                 (args.saida_raio, "exit_radius_m", .5, 5., "--saida-raio"),
                 (args.saida_angulo, "exit_turn_deg", 10., 120., "--saida-angulo"),
-                (args.apos_saida, "after_exit_m", 0., 5., "--apos-saida"),
+                (args.apos_saida, "after_exit_m", 0., 10., "--apos-saida"),
                 (args.faixa_saturacao, "strip_s_min", 10, 255, "--faixa-saturacao"),
                 (args.largura_faixa, "lane_width_m", 0., 3., "--largura-faixa")):
             if value is not None:
