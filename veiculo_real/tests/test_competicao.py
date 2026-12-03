@@ -212,7 +212,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_prova1_speed_caps_leave_the_straights_fast(self):
         settings = CompetitionController({"prova": 1}).settings
-        self.assertGreaterEqual(settings.fork_approach_speed, 1.5)
+        self.assertGreaterEqual(settings.fork_approach_speed, 1.8)
         self.assertGreaterEqual(settings.branch_speed, 1.2)
 
     def test_prova1_waits_for_start_then_chooses_branch_and_arms_stop(self):

@@ -896,6 +896,10 @@ class RealStanleyFollower:
         self.safe_speed = float(self.safe_speed)
         # Teto dado de fora a cada passo (placa de PARE se aproximando, aruco.py).
         self.external_speed_limit = math.inf
+        # Deslocamento pedido de fora (m, carro a esquerda do centro +): prova 1 anda
+        # do lado do ramo ja escolhido no tronco do Y. Filtrado e limitado pela largura.
+        self.lane_offset_target = 0.
+        self.lane_offset = 0.
         self.age_average = None
         self.odometry = None  # PoseHistory do laco de controle (compensacao exata)
         self.exact_compensation = self.settings.get('exact_latency_compensation', True)
@@ -1297,6 +1301,20 @@ class RealStanleyFollower:
             setter(trim)
             self.trim_sent = trim
 
+    def _external_lane_offset(self, observation, dt, margin=.12, tau=.4):
+        """lane_offset_target suavizado (tau s) e limitado a meia largura - carro - margem."""
+        target = float(self.lane_offset_target or 0.)
+        if target:
+            width = getattr(observation, 'corridor_width_m', math.nan)
+            room = (max(0., float(width)/2 - .13 - margin)
+                    if isinstance(width, (int, float, np.number)) and math.isfinite(width) else .25)
+            target = float(np.clip(target, -room, room))
+        dt = float(dt) if dt and math.isfinite(dt) and dt > 0 else .05
+        self.lane_offset += (1. - math.exp(-dt/tau))*(target - self.lane_offset)
+        if abs(self.lane_offset) < 1e-3 and not target:
+            self.lane_offset = 0.
+        return self.lane_offset
+
     def _racing_line_offset(self, curvature, observation, dt):
         """Deslocamento desejado do carro em relacao ao centro (m, esquerda +)."""
         if (not math.isfinite(self.path_dkappa)
@@ -1686,6 +1704,7 @@ class RealStanleyFollower:
             errors = self._preview_actuator(errors, car, float(now))
             lateral, heading, curvature = errors
             offset = self._racing_line_offset(curvature, observation, car.dt)
+            offset += self._external_lane_offset(observation, car.dt)
             if offset:
                 # Referencia = centro deslocado `offset` (carro a esquerda do centro: +).
                 lateral = lateral + offset

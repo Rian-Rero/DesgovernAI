@@ -1499,6 +1499,7 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
             if comp is not None:
                 follower.external_speed_limit = min(
                     sign.speed_limit if sign is not None else math.inf, comp.speed_limit)
+                follower.lane_offset_target = comp.lane_offset
             manual = (
                 getattr(car, "sel_direcao", 1) == 0
                 and getattr(car, "sel_tracao", 1) == 0

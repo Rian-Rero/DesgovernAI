@@ -844,12 +844,18 @@ class CompetitionSettings:
     fork_maneuver: bool = True      # contorna a ponta do Y (divisor) pelo lado da placa
     fork_tip_range_m: float = 3.5   # ponta vista ate esta distancia a frente
     fork_pass_m: float = .75        # passa a esta distancia lateral da ponta
-    fork_speed: float = .8
+    fork_speed: float = .8          # manobra do Y sem a borda de fora do ramo a vista
+    # Manobra com o caminho ja visto (ponta + borda de fora do ramo pedido): o Y e
+    # quase reto, basta deslocar o carro para o lado da ponta, sem frear.
+    fork_fast_speed: float = 1.6
+    # Placa lida (nao o padrao): anda deslocado para o lado do ramo no tronco do Y,
+    # assim a ponta passa ao lado quase sem virar. Limitado pela largura no seguidor.
+    side_offset_m: float = .3
     fork_lookahead: float = .55     # mira a esta fracao da distancia ate a ponta (menor = vira mais forte)
     # Teto entre a placa lida e a ponta do Y. A placa e lida ja na largada, entao
     # vale para toda a reta: 1,0 deixou a prova inteira a 1 m/s (03/12). A ponta
     # aparece a ~2,8 m: de 1,5 para fork_speed cabe com folga (~0,8 m a 0,85 m/s^2).
-    fork_approach_speed: float = 1.5
+    fork_approach_speed: float = 1.8
     fork_max_m: float = 3.0         # manobra encerra depois deste percurso
     # Teto depois do Y ate o PARE: a placa (13 cm) so e vista a 2,0-2,7 m (03/12);
     # de 1,2 m/s o perfil de aproximacao para antes dela com folga.
@@ -927,6 +933,7 @@ class CompetitionCommand:
     override: tuple | None = None     # (esterco rad, esquerda +; velocidade m/s): manobra
     keep: str | None = None           # ramo pedido a visao
     speed_limit: float = math.inf
+    lane_offset: float = 0.           # m, esquerda +: lado do corredor pedido ao seguidor
     reset_follower: bool = False
     finished: bool = False
     messages: tuple = ()
@@ -1196,15 +1203,27 @@ class CompetitionController:
         sign = 1. if side == "esquerda" else -1.
         dx, dy = self.fork_tip[0] - fx, self.fork_tip[1] - fy
         tx, ty = c*dx + sn*dy, -sn*dx + c*dy          # ponta no referencial do carro
-        passing = self.fork_pass if self.fork_pass is not None else s.fork_pass_m
-        aim_x, aim_y = max(.6, s.fork_lookahead*tx), ty + sign*passing   # ao lado da ponta, perto
-        if tx < .3:                                     # ponta ja ao lado/atras: abre para o ramo
-            aim_x, aim_y = .9, sign*.9
+        if tx < .1:
+            # ponta do Y ja ao lado do eixo dianteiro: o carro esta no ramo pedido. O Y e
+            # quase reto (o giro de fork_turn_deg pode nunca vir): o seguidor retoma ja,
+            # com o ramo travado e o PARE armado, em vez de virar mais.
+            self.fork_done = True
+            self.locked = True
+            self.armed_sign_ids = {0}
+            messages.append(f"bifurcacao: ponta do Y ficou para tras; ramo da {side} tomado,"
+                            " seguidor retoma (PARE armado)")
+            return None
+        known = self.fork_pass is not None
+        passing = self.fork_pass if known else s.fork_pass_m
+        speed = s.fork_fast_speed if known else s.fork_speed
+        # mira ao lado da ponta; mais longe quanto mais rapido (volante suave a 1,6 m/s)
+        aim_x, aim_y = max(.6 + .3*speed, s.fork_lookahead*tx), ty + sign*passing
         d2 = max(aim_x*aim_x + aim_y*aim_y, .25)
         steer = math.atan(2.*self.wheelbase*aim_y/d2)
         steer = float(np.clip(steer, -self.max_steer, self.max_steer))
-        self.status = f"Bifurcacao: contornando a ponta do Y pela {side} (ponta a {tx:.1f} m, {ty:+.2f})"
-        return CompetitionCommand(self.phase, override=(steer, s.fork_speed), keep=side)
+        self.status = (f"Bifurcacao: contornando a ponta do Y pela {side} (ponta a {tx:.1f} m, {ty:+.2f};"
+                       f" {'caminho visto' if known else 'sem a borda de fora'}, {speed:.1f} m/s)")
+        return CompetitionCommand(self.phase, override=(steer, speed), keep=side)
 
     def _prova1(self, now, speed, sign_state, messages, observation=None):
         s = self.settings
@@ -1244,11 +1263,14 @@ class CompetitionController:
         source = self.decision_source or "padrao (placa ainda nao vista)"
         self.status = (f"Percurso: ramo da {side} ({source})"
                        + (" | ramo tomado, PARE armado" if self.locked else ""))
+        offset = 0.
+        if self.decision is not None and not self.locked and not self.fork_done:
+            offset = sign*s.side_offset_m
         limit = s.branch_speed if self.locked and s.branch_speed > 0. else math.inf
         if (not self.locked and not self.fork_done and self.decision is not None and s.fork_maneuver
                 and s.fork_approach_speed > 0.):
             limit = s.fork_approach_speed   # placa lida: o Y esta perto, chega devagar para virar
-        return CompetitionCommand(self.phase, keep=keep, speed_limit=limit)
+        return CompetitionCommand(self.phase, keep=keep, speed_limit=limit, lane_offset=offset)
 
     # ---- prova 2: rotatoria
     def _prova2(self, now, pose, speed, observation, pose_at, curvature, messages):
