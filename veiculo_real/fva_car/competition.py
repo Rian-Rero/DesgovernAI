@@ -892,6 +892,12 @@ class CompetitionSettings:
     entry_radius_m: float = 1.0     # raio da curva de entrada (direita)
     entry_turn_deg: float = 60.     # quanto virar a direita antes de seguir o circulo
     entry_from_model: bool = False  # entrada calculada pelo circulo ajustado de fora (experimental)
+    # Reta da largada pela visao (03/12 20:33: largada-borda ficou 0,25 m no acesso
+    # comprido e o carro virou a direita no meio do corredor, derrubando os cones).
+    entry_vision: bool = True       # na reta segue o corredor do acesso com a visao
+    entry_straight_speed: float = .9
+    entry_side_clear_m: float = .9  # cone a direita a menos disto a frente adia a curva ate passar dele
+    entry_front_m: float = .9       # cone bem a frente (ilha) a menos disto: vira ja
     roundabout_speed: float = 1.0
     roundabout_accel: float = .8    # aceleracao lateral maxima na rotatoria (m/s^2)
     lane_width_m: float = 0.        # largura da faixa da rotatoria; 0 = medida (ilha ou estimador)
@@ -998,6 +1004,7 @@ class CompetitionController:
         self.still_since = None
         self.exit_trigger = ""
         self.last_strip_ahead = math.inf
+        self.entry_block_until = 0.
         self.fork_tip = None      # ponta do Y no referencial da odometria (eixo dianteiro)
         self.fork_from = None
         self.fork_done = False
@@ -1229,6 +1236,26 @@ class CompetitionController:
         return CompetitionCommand(self.phase, override=(sign*s.wrong_way_steer*self.max_steer, s.wrong_way_speed),
                                   keep=side)
 
+    def _entry_turn_ready(self, observation, messages):
+        """Prova 2, reta da largada: vira a direita depois de andar entry_straight E de
+        passar os cones do lado direito do acesso (o divisor da saida vizinha); um cone
+        bem a frente (a ilha) vira na hora."""
+        s = self.settings
+        green, red = self._seen_cones(observation, ground_fallback=True) if observation is not None \
+            else (np.empty((0, 2)), np.empty((0, 2)))
+        cones = np.vstack([green, red]) if len(green) or len(red) else np.empty((0, 2))
+        if len(cones):
+            right = cones[(cones[:, 0] > .05) & (cones[:, 0] < s.entry_side_clear_m)
+                          & (cones[:, 1] < -.15) & (cones[:, 1] > -.95)]
+            if len(right):
+                self.entry_block_until = max(self.entry_block_until,
+                                             self.odometer + float(np.max(right[:, 0])) + .25)
+            front = cones[(cones[:, 0] > .05) & (cones[:, 0] < s.entry_front_m) & (np.abs(cones[:, 1]) < .35)]
+            if len(front) and self.odometer >= .3:
+                messages.append(f"entrada: cone a frente a {float(np.min(front[:, 0])):.2f} m: virando")
+                return True
+        return self.odometer >= s.entry_straight and self.odometer >= self.entry_block_until
+
     def _start_blind(self, observation, messages):
         """Sem corredor nenhum desde a largada: reto devagar ate os cones aparecerem."""
         s = self.settings
@@ -1383,7 +1410,9 @@ class CompetitionController:
             if entry is not None:
                 self.entry_turn = entry[1]
             reached = (entry[0] <= 0. if entry is not None else self.odometer >= s.entry_straight)
-            if reached or self.odometer >= max(s.entry_straight*4., 1.5):
+            if entry is None and s.entry_vision:
+                reached = self._entry_turn_ready(observation, messages)
+            if reached or (not s.entry_vision and self.odometer >= max(s.entry_straight*4., 1.5)):
                 if entry is not None:
                     messages.append(f"entrada pelo circulo (R fora {self.model.outer:.2f} m, ilha"
                                     f" {self.model.inner:.2f} m): virar {math.degrees(self.entry_turn):.0f} graus"
@@ -1394,9 +1423,14 @@ class CompetitionController:
                 self.resets += 1  # o estimador recomeca vendo a ilha
                 self.keep = "esquerda"
             else:
+                self.status = f"Entrada: reto ({self.odometer:.2f}/{s.entry_straight:.2f} m)"
+                if (s.entry_vision and observation is not None
+                        and getattr(observation, "errors", None) is not None):
+                    # corredor do acesso a vista: o seguidor centraliza na reta
+                    return CompetitionCommand(self.phase, speed_limit=s.entry_straight_speed,
+                                              lane_offset=self._cone_guard(observation))
                 # Mantem o rumo da largada (o carro sai alinhado no acesso).
                 steer = float(np.clip(-1.5*self.heading, -math.radians(8.), math.radians(8.)))
-                self.status = f"Entrada: reto ({self.odometer:.2f}/{s.entry_straight:.2f} m)"
                 return CompetitionCommand(self.phase, override=(steer, s.entry_speed))
         if self.phase in ("ENTRADA_CURVA", "CIRCULANDO", "SAINDO"):
             if self.phase == "ENTRADA_CURVA":

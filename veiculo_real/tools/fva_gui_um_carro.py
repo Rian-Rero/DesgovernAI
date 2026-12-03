@@ -269,7 +269,7 @@ COMPETITION_DEFAULTS = {
     "exit_default": "1",       # --saida-padrao (prova 2, sem placa)
     "roundabout_speed": "1.0", # --vel-rotatoria
     "maneuver_speed": "0.6",   # --vel-manobra (entrada e saida)
-    "lane_width": "0",         # --largura-faixa (0 = pela ilha ou 0,9 m)
+    "lane_width": "1.28",      # --largura-faixa: medida na pista da Copa 03/12 (1,25-1,30 m)
     "start_gap": "0.25",       # --largada-borda: frente do carro ate a borda da rotatoria (MEDIR)
     "entry_straight": "auto",  # --entrada-reta (auto = largada-borda - 0,15 m)
     "entry_angle": "60",       # --entrada-angulo
