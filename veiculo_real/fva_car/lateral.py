@@ -1301,7 +1301,7 @@ class RealStanleyFollower:
             setter(trim)
             self.trim_sent = trim
 
-    def _external_lane_offset(self, observation, dt, margin=.12, tau=.4):
+    def _external_lane_offset(self, observation, dt, margin=.25, tau=.4):
         """lane_offset_target suavizado (tau s) e limitado a meia largura - carro - margem."""
         target = float(self.lane_offset_target or 0.)
         if target:
@@ -1310,6 +1310,9 @@ class RealStanleyFollower:
                     if isinstance(width, (int, float, np.number)) and math.isfinite(width) else .25)
             target = float(np.clip(target, -room, room))
         dt = float(dt) if dt and math.isfinite(dt) and dt > 0 else .05
+        if not target:
+            self.lane_offset = 0.   # pedido acabou (ramo tomado): volta ao centro na hora
+            return 0.
         self.lane_offset += (1. - math.exp(-dt/tau))*(target - self.lane_offset)
         if abs(self.lane_offset) < 1e-3 and not target:
             self.lane_offset = 0.

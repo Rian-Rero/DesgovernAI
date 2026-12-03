@@ -843,14 +843,14 @@ class CompetitionSettings:
     final_blind_speed: float = .3
     fork_maneuver: bool = True      # contorna a ponta do Y (divisor) pelo lado da placa
     fork_tip_range_m: float = 3.5   # ponta vista ate esta distancia a frente
-    fork_pass_m: float = .75        # passa a esta distancia lateral da ponta
+    fork_pass_m: float = .55        # passa a esta distancia lateral da ponta
     fork_speed: float = .8          # manobra do Y sem a borda de fora do ramo a vista
     # Manobra com o caminho ja visto (ponta + borda de fora do ramo pedido): o Y e
     # quase reto, basta deslocar o carro para o lado da ponta, sem frear.
     fork_fast_speed: float = 1.6
     # Placa lida (nao o padrao): anda deslocado para o lado do ramo no tronco do Y,
     # assim a ponta passa ao lado quase sem virar. Limitado pela largura no seguidor.
-    side_offset_m: float = .3
+    side_offset_m: float = .15      # 0,3 deixou o carro rente aos cones na esquerda (03/12)
     fork_lookahead: float = .55     # mira a esta fracao da distancia ate a ponta (menor = vira mais forte)
     # Teto entre a placa lida e a ponta do Y. A placa e lida ja na largada, entao
     # vale para toda a reta: 1,0 deixou a prova inteira a 1 m/s (03/12). A ponta
