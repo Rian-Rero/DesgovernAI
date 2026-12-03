@@ -844,7 +844,7 @@ class CompetitionSettings:
     fork_maneuver: bool = True      # contorna a ponta do Y (divisor) pelo lado da placa
     fork_tip_range_m: float = 3.5   # ponta vista ate esta distancia a frente
     fork_pass_m: float = .75        # passa a esta distancia lateral da ponta
-    fork_speed: float = .6
+    fork_speed: float = .8
     fork_lookahead: float = .55     # mira a esta fracao da distancia ate a ponta (menor = vira mais forte)
     fork_approach_speed: float = 1.0  # teto entre a placa lida e a ponta do Y (chega devagar para virar)
     fork_max_m: float = 3.0         # manobra encerra depois deste percurso
@@ -965,6 +965,7 @@ class CompetitionController:
         self.fork_tip = None      # ponta do Y no referencial da odometria (eixo dianteiro)
         self.fork_from = None
         self.fork_done = False
+        self.fork_pass = None   # meia distancia ponta-borda de fora, quando as duas aparecem
         self.pose_now = None
         self.armed_sign_ids = ({0} if self.settings.prova == 1 and self.settings.stop_armed_from_start
                                else set())   # IDs que o SignController pode usar (PARE final)
@@ -1141,7 +1142,16 @@ class CompetitionController:
         c, sn = math.cos(th), math.sin(th)
         fx, fy = x + self.wheelbase*c, y + self.wheelbase*sn
         tip = self._fork_tip(side, observation)
+        sign = 1. if side == "esquerda" else -1.
         if tip is not None:
+            # borda de fora do ramo pedido a vista: passa no meio entre ela e a ponta
+            green, red = self._seen_cones(observation)
+            outer = green if side == "esquerda" else red
+            if len(outer):
+                gap = sign*(outer[:, 1] - tip[1])
+                near = (np.abs(outer[:, 0] - tip[0]) < 1.0) & (gap > .3) & (gap < 2.)
+                if np.any(near):
+                    self.fork_pass = float(np.clip(np.min(gap[near])/2., .3, s.fork_pass_m))
             world = np.array([fx + c*tip[0] - sn*tip[1], fy + sn*tip[0] + c*tip[1]])
             if self.fork_tip is None:
                 self.fork_tip = world
@@ -1159,7 +1169,8 @@ class CompetitionController:
         sign = 1. if side == "esquerda" else -1.
         dx, dy = self.fork_tip[0] - fx, self.fork_tip[1] - fy
         tx, ty = c*dx + sn*dy, -sn*dx + c*dy          # ponta no referencial do carro
-        aim_x, aim_y = max(.6, s.fork_lookahead*tx), ty + sign*s.fork_pass_m   # ao lado da ponta, perto
+        passing = self.fork_pass if self.fork_pass is not None else s.fork_pass_m
+        aim_x, aim_y = max(.6, s.fork_lookahead*tx), ty + sign*passing   # ao lado da ponta, perto
         if tx < .3:                                     # ponta ja ao lado/atras: abre para o ramo
             aim_x, aim_y = .9, sign*.9
         d2 = max(aim_x*aim_x + aim_y*aim_y, .25)
