@@ -432,6 +432,14 @@ parameters = {
     "line_estimator": {"memory_m": 2.5, "memory_s": 5.0, "kappa_noise": 0.05, "dkappa_noise": 0.1},
     # Porta HTTP com a visao ao vivo (http://<ip-do-carro>:porta/); 0 desliga.
     "stream_port": 0,
+    # Parada por obstaculo no ultrassom durante a volta. Na competicao (--prova)
+    # vem desligada: o ultrassom so faz a largada (regra 3.4/4.4) e a parada na
+    # placa ID 0 a frente; a ilha da rotatoria e os cones das curvas travavam o
+    # carro (tentativa invalidada por intervencao). --parar-obstaculo liga.
+    "obstacle_stop": True,
+    # Copa FVA 2026/2 (fva_car/competition.py): None ou ajustes de
+    # CompetitionSettings ({"prova": 1 ou 2, ...}); main --prova N.
+    "competition": None,
 }
 
 
@@ -665,6 +673,48 @@ def aruco_marker_m(config):
     return float(value.get("marker_m", 0.10) or 0.0) if isinstance(value, dict) else 0.10
 
 
+def aruco_zoom_ids(config):
+    """IDs procurados tambem na busca ampliada (placa pequena)."""
+    value = config.get("aruco")
+    ids = value.get("zoom_ids") if isinstance(value, dict) else None
+    return tuple(int(i) for i in ids) if ids else (1,)
+
+
+def competition_config(config):
+    """Ajusta a configuracao para a prova pedida (config["competition"]).
+
+    Devolve (config, CompetitionSettings) ou (config, None) fora da competicao.
+    Placas: prova 1 so o ID 0 (PARE final, a frente, sem liberar sozinho); IDs
+    1-2 sao lidos pelo CompetitionController. Prova 2: nenhuma acao do
+    SignController (IDs 1-4 escolhem a saida). Todos os IDs 0-4 na busca ampliada."""
+    value = config.get("competition")
+    if not value:
+        return config, None
+    from fva_car.competition import CompetitionSettings
+
+    settings = CompetitionSettings.from_value(value)
+    if config.get("navigation_mode", "cones") != "cones":
+        raise ValueError("A competicao usa navegacao por cones (--navigation cones).")
+    config = dict(config)
+    aruco = dict(config.get("aruco") or parameters["aruco"])
+    if settings.prova == 1:
+        aruco.update(actions={"0": "pare", "1": "ignorar", "2": "ignorar", "3": "ignorar", "4": "ignorar"},
+                     hold_s=None, max_lateral_m=settings.final_max_lateral_m)
+    else:
+        aruco.update(actions={str(i): "ignorar" for i in range(5)}, hold_s=None)
+    aruco.update(every=1, zoom_ids=[0, 1, 2, 3, 4])
+    config["aruco"] = aruco
+    config["mission_commands"] = config.get("mission_commands", True)
+    return config, settings
+
+
+def strip_settings(config, competition):
+    """Faixas amarelas na visao: so na prova 2."""
+    if competition is None or competition.prova != 2:
+        return None
+    return {"s_min": int(competition.strip_s_min)}
+
+
 def aruco_marker_height_m(config):
     """Altura do centro dos marcadores (m), ou None (posicao pelo tamanho)."""
     value = config.get("aruco")
@@ -713,6 +763,7 @@ def sign_controller(config, mode):
         wheelbase=float(config.get("wheelbase", 0.36)),
         front_half_width_m=float(value.get("front_half_width_m", 0.25)),
         max_frame_age=float(config.get("vision_timeout", 1.0)),
+        max_lateral_m=value.get("max_lateral_m"),
     )
 
 
@@ -821,9 +872,9 @@ def save_vision_snapshot(car, observation, status, now):
 
 def stream_text(car, status, observation):
     """Legenda do quadro transmitido: o que o controle decidiu neste passo."""
-    lines = [status[:48]]
-    if len(status) > 48:  # tolerancia de perda: quadros, tempo e fator da vref
-        lines.append(status[48:110])
+    lines = [status[:60]]
+    if len(status) > 60:  # tolerancia de perda: quadros, tempo e fator da vref
+        lines.append(status[60:130])
     if observation is not None:
         lines.append("Referencia: " + ("cones" if observation.reference_source == "cones" else "linha amarela"))
     if observation is not None and observation.reference_source == "cones":
@@ -935,10 +986,34 @@ def with_safety_speed(config):
     return config
 
 
+def mission_elapsed(t, start_t, waiting_start):
+    """Tempo de missao: na competicao conta da largada (a espera nao gasta o tempo)."""
+    if waiting_start and start_t is None:
+        return 0.0
+    return float(t) - float(start_t or 0.0)
+
+
+def competition_step(competition, car, config, now, pose, dist, valid, observation, marker_samples, poses, sign):
+    """Um passo do CompetitionController com as leituras do laco de controle."""
+    speed = float(car.v) if np.isfinite(car.v) else math.nan
+    yaw_rate = float(getattr(car, "w", math.nan))
+    if abs(speed) > 0.15 and math.isfinite(yaw_rate):
+        curvature = float(np.clip(yaw_rate / speed, -1.5, 1.5))
+    else:
+        curvature = math.tan(float(getattr(car, "st", 0.0))) / float(config.get("wheelbase", 0.36))
+    sensor = getattr(car, "us", None)
+    stale = str(getattr(sensor, "status", "")) == "STALE"
+    return competition.update(
+        now, pose, speed, float(car.dt), float(dist), bool(valid), observation, marker_samples,
+        poses.pose_at if poses is not None else None,
+        sign_state=sign.state if sign is not None else "LIVRE", stale=stale, curvature=curvature)
+
+
 def run_mission(settings=None, display=False, car_factory=None, clock=time.monotonic):
     config = dict(parameters)
     if settings is not None:
         config.update(settings)
+    config, competition_settings = competition_config(config)
     if config.get("old_start", False):
         config["throttle_ff_offset"], config["throttle_ff_gain"] = 0.0, 0.17  # acelerador de antes de 17/11
         config["throttle_learning"] = False
@@ -973,6 +1048,8 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
             aruco_every=aruco_every(config),
             aruco_marker_m=aruco_marker_m(config),
             aruco_marker_height_m=aruco_marker_height_m(config),
+            aruco_zoom_ids=aruco_zoom_ids(config),
+            strips=strip_settings(config, competition_settings),
         )
         if detector.classifier is not None:
             print(f"Cones: classificador {detector.classifier.path}", flush=True)
@@ -1039,6 +1116,14 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
         follower.odometry = poses
         if not use_process:
             detector.odometry = poses
+    # Competicao: ramo pedido a visao e reinicios do estimador (memoria compartilhada).
+    guidance = None
+    if competition_settings is not None:
+        from fva_car.competition import LocalGuidance, SharedGuidance
+
+        guidance = SharedGuidance() if use_process else LocalGuidance()
+        if not use_process:
+            detector.guidance = guidance
     vision = None
     if use_process:
         if mode == "cones":
@@ -1051,7 +1136,9 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                                    cone_map=config.get("cone_map", False),
                                    aruco_every=aruco_every(config),
                                    aruco_marker_m=aruco_marker_m(config),
-                                   aruco_marker_height_m=aruco_marker_height_m(config))
+                                   aruco_marker_height_m=aruco_marker_height_m(config),
+                                   aruco_zoom_ids=aruco_zoom_ids(config),
+                                   strips=strip_settings(config, competition_settings))
         else:
             detector_kwargs = dict(path_settings=config.get("path_settings", {}),
                                    anchor=config.get("path_anchor", 0.5),
@@ -1061,7 +1148,8 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
         vision = VisionProcess(vision_data, mode, config["camera_calibration_file"], detector_kwargs,
                                camera_settings=config.get("camera_settings") or {}, poses=poses,
                                cpu_cores=vision_cores, worker_cores=worker_cores,
-                               workers=int(config.get("vision_workers", 0) or 0) if mode == "cones" else 0)
+                               workers=int(config.get("vision_workers", 0) or 0) if mode == "cones" else 0,
+                               guidance=guidance)
         try:
             # Abre a camera antes dos motores: falha cedo sem mover o carro.
             vision.start()
@@ -1119,6 +1207,7 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                 # Deteccao compilada? (01/12: os logs nao diziam se o numba estava no Pi)
                 "numba": bool(numba_kernels()),
                 "stanley_gain": float(config.get("stanley_gain", 0.0) or 0.0),
+                "competition": None if competition_settings is None else dict(competition_settings.__dict__),
             }
             # Configuracao EFETIVA completa (o que for serializavel): para saber
             # depois exatamente com o que a volta rodou.
@@ -1144,6 +1233,7 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
             f"governor {first['governor']}" if first.get("governor") else "",
             ("LIMITADO desde que ligou: " + ", ".join(first["problems_since_boot"]))
             if first.get("problems_since_boot") else "sem limitacao") if part), flush=True)
+    competition = None
     try:
         car.start_mission()
         print(
@@ -1216,10 +1306,23 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                 except OSError:
                     pass
         signs = sign_controller(config, mode)
+        if competition_settings is not None:
+            from fva_car.competition import CompetitionController
+
+            competition = CompetitionController(competition_settings, wheelbase=float(config["wheelbase"]),
+                                                steering_response=float(config.get("steering_response", 1.0)))
+            if signs is not None:
+                signs.armed_ids = set(competition.armed_sign_ids)
+            print(f"PROVA {competition_settings.prova}: programa pronto; esperando o obstaculo da largada"
+                  " (o carro fica parado ate ele ser retirado)", flush=True)
         command_check = -math.inf
         resume_until = -math.inf
         sign = None
-        while car.t < config["ts"]:
+        comp = None
+        start_t = None            # car.t da largada (competicao); o tempo da missao conta dela
+        maneuver_steer = 0.0      # ultimo esterco da manobra (continua no seguidor)
+        last_comp_print = -math.inf
+        while mission_elapsed(car.t, start_t, competition is not None) < config["ts"]:
             if not car.step():
                 break
             if commands_enabled and clock() - command_check >= 0.1:
@@ -1259,15 +1362,15 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
             confirm_s = float(config.get("obstacle_confirm_s", 0.0) or 0.0)
             stop_distance = stopping_distance(car.v, confirm_s)
             observation = vision_data["observation"]
+            try:
+                pose_now = (float(car.p[0]), float(car.p[1]), float(car.th))
+            except (TypeError, ValueError, IndexError):
+                pose_now = None
+            marker_samples = [marker_observations.popleft() for _ in range(len(marker_observations))]
             if signs is not None:
                 previous_sign_state = signs.state
                 # Placa num cone A FRENTE (comando anterior): ao seguir, sem carencia.
                 previous_sign_in_path = bool(sign is not None and sign.in_path)
-                try:
-                    pose_now = (float(car.p[0]), float(car.p[1]), float(car.th))
-                except (TypeError, ValueError, IndexError):
-                    pose_now = None
-                marker_samples = [marker_observations.popleft() for _ in range(len(marker_observations))]
                 sign = signs.update(observation, clock(), pose_now,
                                     poses.pose_at if poses is not None else None, float(car.v), marker_samples)
                 if sign.message:
@@ -1289,8 +1392,27 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                         location = "cone a frente" if sign.in_path else "placa lateral"
                         reason = f"{location}, faltam {100*sign.remaining_m:.0f} cm ate o ponto de parada"
                     print(f"PARE (ArUco {sign.marker_id}) acionado pela visao ({reason}).", flush=True)
+            if competition is not None:
+                comp = competition_step(competition, car, config, clock(), pose_now, dist, valid, observation,
+                                        marker_samples, poses, sign)
+                guidance.set(comp.keep, competition.resets)
+                if signs is not None:
+                    signs.armed_ids = set(competition.armed_sign_ids)
+                for message in comp.messages:
+                    print(f"PROVA {competition_settings.prova}: {message}", flush=True)
+                if start_t is None and comp.phase != "LARGADA":
+                    start_t = float(car.t)
+                if comp.reset_follower:
+                    follower.reset(restart_steering=False)
+                    follower.controller.steer = maneuver_steer
+                if clock() - last_comp_print >= 1.0:
+                    last_comp_print = clock()
+                    print(f"PROVA {competition_settings.prova} | {comp.phase} | {comp.status}", flush=True)
+                car.log(**competition.log_values())
             echo_ignored = False
             close = (valid and np.isfinite(dist) and ULTRASONIC_MIN_VALID_M <= dist <= stop_distance)
+            if comp is not None and (comp.hold or comp.phase == "LARGADA"):
+                close = False  # o obstaculo da largada nao e obstaculo de parada
             if RESUME_REQUEST.is_set():
                 # A carencia do botao so vale ao destravar uma parada por eco.
                 RESUME_REQUEST.clear()
@@ -1358,6 +1480,12 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                         sign_stopped = True
                         print(f"PARE (ArUco {sign.marker_id}) acionado pelo ultrassom a {dist:.2f} m do cone.",
                               flush=True)
+                    elif not config.get("obstacle_stop", True):
+                        # Competicao: o ultrassom nao trava o carro na volta.
+                        echo_since = None
+                        if now_print_ok(echo_prints, clock()):
+                            print(f"Ultrassom a {dist:.2f} m: parada por obstaculo desligada"
+                                  " (--parar-obstaculo liga).", flush=True)
                     else:
                         obstacle_detected = True
                         print(
@@ -1368,6 +1496,9 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
             stop_required = obstacle_detected or sign_stopped
             if sign is not None:
                 follower.external_speed_limit = sign.speed_limit
+            if comp is not None:
+                follower.external_speed_limit = min(
+                    sign.speed_limit if sign is not None else math.inf, comp.speed_limit)
             manual = (
                 getattr(car, "sel_direcao", 1) == 0
                 and getattr(car, "sel_tracao", 1) == 0
@@ -1388,6 +1519,20 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                 car.set_vel(0.0)
                 car.log(lateral_active=0)
                 control_status = "Controle manual RC"
+            elif comp is not None and comp.hold:
+                # Largada (ou fim da prova): parado em neutro, sem o seguidor.
+                stop_vehicle(car)
+                follower.reset(restart_steering=False)
+                car.log(lateral_active=0)
+                control_status = f"PROVA: {comp.status}"
+            elif comp is not None and comp.override is not None and not stop_required:
+                # Manobra da prova (entrada/saida da rotatoria): esterco e velocidade
+                # dados; o seguidor recomeca do esterco dela ao fim.
+                maneuver_steer, maneuver_speed = comp.override
+                car.set_vel(float(maneuver_speed))
+                car.set_steer(float(config["steering_sign"]) * float(maneuver_steer))
+                car.log(lateral_active=1, steer_cmd_rad=float(car.st))
+                control_status = f"PROVA: {comp.status}"
             else:
                 sign_control = {}
                 if sign_stopped:
@@ -1398,6 +1543,9 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                     car, observation, clock(), obstacle_detected=obstacle_detected, **sign_control
                 )
                 control_status = f"Parada ArUco {sign.marker_id} travada" if sign_stopped else follower.status
+                if comp is not None:
+                    maneuver_steer = float(getattr(follower.controller, "steer", 0.0))
+                    control_status = f"PROVA: {comp.status} | {control_status}"
             if mode == "cones" and observation is not None:
                 debug = getattr(observation, "debug", None) or {}
                 sides = debug.get("sides") or {}
@@ -1431,6 +1579,10 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
             )
             if stream is not None:
                 stream.publish(observation, stream_text(car, control_status, observation))
+            if comp is not None and comp.finished:
+                stop_vehicle(car)
+                print(f"PROVA {competition_settings.prova}: fim; carro parado. Salvando os logs.", flush=True)
+                break
             now = clock()
             last_control_at = now
             if not (vision.is_alive() if vision is not None else thread_vision.is_alive()):
@@ -1503,6 +1655,18 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                 save_imu(car, recorder, folder, config)
             except Exception as error:  # noqa: BLE001
                 print(f"Diagnostico do fim da volta falhou: {error}", flush=True)
+            if competition is not None:
+                try:
+                    summary = json_safe(competition.summary())
+                    if recorder is not None:
+                        recorder.notes["competicao"] = summary
+                    if isinstance(folder, (str, Path)):
+                        Path(folder, "competicao.json").write_text(json.dumps(summary, indent=2) + "\n",
+                                                                     encoding="utf-8")
+                    print(f"PROVA {competition_settings.prova}: resumo {json.dumps(summary, ensure_ascii=False)[:400]}",
+                          flush=True)
+                except Exception as error:  # noqa: BLE001
+                    print(f"Resumo da prova nao salvo: {error}", flush=True)
             if recorder is not None:
                 recorder.close()
             if vision is not None:
@@ -1698,6 +1862,39 @@ def main():
                         help="Partida como antes de 17/11, para comparar (ignora --throttle-offset)")
     parser.add_argument("--navigation", choices=("line", "cones"),
                         help="cones: somente cones (padrao); line: somente linha amarela")
+    prova = parser.add_argument_group("Copa FVA 2026/2 (fva_car/competition.py, README_competicao.md)")
+    prova.add_argument("--prova", type=int, choices=(1, 2),
+                       help="1: bifurcacao com ArUco; 2: rotatoria. Largada pela retirada do obstaculo")
+    prova.add_argument("--largada-perto", type=float, metavar="M",
+                       help="Obstaculo da largada: presente se o ultrassom ler ate M (padrao 0.6)")
+    prova.add_argument("--largada-confirma", type=float, metavar="S",
+                       help="Obstaculo retirado por S segundos seguidos para largar (padrao 0.25)")
+    prova.add_argument("--ramo-padrao", choices=("esquerda", "direita"),
+                       help="Prova 1: ramo se a placa 1/2 nao for vista (padrao esquerda)")
+    prova.add_argument("--parar-antes", type=float, metavar="M",
+                       help="Prova 1: frente do carro para M antes da placa ID 0 (padrao 0.15)")
+    prova.add_argument("--saida-padrao", type=int, choices=(1, 2, 3, 4),
+                       help="Prova 2: saida se a placa 1-4 nao for vista (padrao 1)")
+    prova.add_argument("--vel-rotatoria", type=float, metavar="V", help="Prova 2: teto na rotatoria (m/s)")
+    prova.add_argument("--vel-manobra", type=float, metavar="V", help="Prova 2: velocidade de entrada/saida (m/s)")
+    prova.add_argument("--largura-faixa", type=float, metavar="M",
+                       help="Prova 2: largura da faixa da rotatoria (m; 0 = pela ilha ou 0.9)")
+    prova.add_argument("--sem-circulo", action="store_true",
+                       help="Prova 2: nao ajustar o circulo da rotatoria (so o seguidor de cones)")
+    prova.add_argument("--entrada-reta", type=float, metavar="M", help="Prova 2: reto antes de virar (m)")
+    prova.add_argument("--entrada-raio", type=float, metavar="M", help="Prova 2: raio da curva de entrada (m)")
+    prova.add_argument("--entrada-angulo", type=float, metavar="G", help="Prova 2: graus a direita na entrada")
+    prova.add_argument("--saida-antecipa", type=float, metavar="M",
+                       help="Prova 2: comeca a sair com a faixa a M do eixo dianteiro")
+    prova.add_argument("--saida-raio", type=float, metavar="M", help="Prova 2: raio da curva de saida (m)")
+    prova.add_argument("--saida-angulo", type=float, metavar="G", help="Prova 2: graus a direita na saida")
+    prova.add_argument("--apos-saida", type=float, metavar="M", help="Prova 2: anda M depois da saida e para")
+    prova.add_argument("--contagem", choices=("faixa", "odometria", "ambos"),
+                       help="Prova 2: contar saidas pelas faixas amarelas, pela odometria ou ambos (padrao)")
+    prova.add_argument("--faixa-saturacao", type=int, metavar="S",
+                       help="Prova 2: saturacao minima (HSV, 0-255) da faixa amarela (padrao 45)")
+    prova.add_argument("--parar-obstaculo", action="store_true",
+                       help="Competicao: tambem para por obstaculo no ultrassom durante a volta")
     args = parser.parse_args()
     if not 0 < args.speed <= MAX_VEL:
         parser.error(f"--speed deve estar entre 0 e {MAX_VEL} m/s")
@@ -1842,6 +2039,47 @@ def main():
     if args.no_preview:
         settings["speed_preview_m"] = 0.0
         settings["speed_rise_m_s2"] = 0.0
+    if args.prova is not None:
+        competition = {"prova": args.prova}
+        for value, key, low, high, flag in (
+                (args.largada_perto, "start_present_m", .1, 2., "--largada-perto"),
+                (args.largada_confirma, "start_clear_s", .05, 2., "--largada-confirma"),
+                (args.vel_rotatoria, "roundabout_speed", .2, 3., "--vel-rotatoria"),
+                (args.entrada_reta, "entry_straight_m", 0., 3., "--entrada-reta"),
+                (args.entrada_raio, "entry_radius_m", .5, 5., "--entrada-raio"),
+                (args.entrada_angulo, "entry_turn_deg", 10., 120., "--entrada-angulo"),
+                (args.saida_antecipa, "exit_lead_m", -.5, 2., "--saida-antecipa"),
+                (args.saida_raio, "exit_radius_m", .5, 5., "--saida-raio"),
+                (args.saida_angulo, "exit_turn_deg", 10., 120., "--saida-angulo"),
+                (args.apos_saida, "after_exit_m", 0., 5., "--apos-saida"),
+                (args.faixa_saturacao, "strip_s_min", 10, 255, "--faixa-saturacao"),
+                (args.largura_faixa, "lane_width_m", 0., 3., "--largura-faixa")):
+            if value is not None:
+                if not low <= value <= high:
+                    parser.error(f"{flag} deve estar entre {low:g} e {high:g}")
+                competition[key] = value
+        if args.vel_manobra is not None:
+            if not .2 <= args.vel_manobra <= 2.:
+                parser.error("--vel-manobra deve estar entre 0.2 e 2 m/s")
+            competition["entry_speed"] = competition["exit_speed"] = args.vel_manobra
+        if args.ramo_padrao:
+            competition["default_branch"] = args.ramo_padrao
+        if args.saida_padrao:
+            competition["default_exit"] = args.saida_padrao
+        if args.contagem:
+            competition["count_mode"] = args.contagem
+        if args.sem_circulo:
+            competition["roundabout_model"] = False
+        settings["competition"] = competition
+        settings["obstacle_stop"] = bool(args.parar_obstaculo)
+        if settings.get("aruco") is False:
+            parser.error("A competicao precisa das placas ArUco (tire --sem-aruco)")
+        if args.parar_antes is not None:
+            if not -.5 <= args.parar_antes <= 1.:
+                parser.error("--parar-antes deve estar entre -0.5 e 1 m")
+            settings["aruco"] = {**settings.get("aruco", parameters["aruco"]), "stop_at_m": -args.parar_antes}
+        else:
+            settings["aruco"] = {**settings.get("aruco", parameters["aruco"]), "stop_at_m": -0.15}
 
     def interrupt_mission(_signum, _frame):
         # A GUI remota encerra com SIGTERM. Usa o mesmo finally do Ctrl+C.

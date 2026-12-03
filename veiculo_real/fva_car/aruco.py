@@ -64,14 +64,17 @@ class Marker:
 
 class ArucoDetector:
     """Marcadores ArUco de um quadro BGR (OpenCV novo ou antigo)."""
-    def __init__(self, dictionary=None, zoom_every=2):
+    def __init__(self, dictionary=None, zoom_every=2, zoom_ids=(1,)):
         """zoom_every: a passada ampliada (placa pequena/borrada) roda em 1 de cada
         zoom_every buscas sem a placa: em todas, custava 13 ms a mais por quadro no
-        notebook (muito mais no Pi) e a visao caiu de ~20 para ~11 q/s (01/12)."""
+        notebook (muito mais no Pi) e a visao caiu de ~20 para ~11 q/s (01/12).
+        zoom_ids: IDs que a passada ampliada procura (o PARE, ID 1, por padrao;
+        na competicao, 0-4)."""
         dictionary = cv2.aruco.DICT_5X5_100 if dictionary is None else dictionary
         self._detect = self._detector(dictionary)
         self._detect_small = self._detector(dictionary, small=True)
         self.zoom_every = max(1, int(zoom_every))
+        self.zoom_ids = frozenset(int(i) for i in (zoom_ids or ()))
         self.scans = 0
 
     @staticmethod
@@ -101,14 +104,15 @@ class ArucoDetector:
         corners, ids, _ = self._detect(gray)
         markers = self._markers(corners, ids)
         self.scans += 1
-        if not any(marker.marker_id == 1 for marker in markers) and (self.scans - 1) % self.zoom_every == 0:
+        if (self.zoom_ids and not any(marker.marker_id in self.zoom_ids for marker in markers)
+                and (self.scans - 1) % self.zoom_every == 0):
             # O PARE aparece perto dos cones, mas pode estar mais alto quando
             # a pista sobe ou a camera esta inclinada. Amplia a metade inferior.
             top = int(gray.shape[0] * .48)
             enlarged = cv2.resize(gray[top:], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
             corners, ids, _ = self._detect_small(enlarged)
             markers.extend(marker for marker in self._markers(corners, ids, scale=2, top=top)
-                           if marker.marker_id == 1)
+                           if marker.marker_id in self.zoom_ids)
         return tuple(markers)
 
     @staticmethod
@@ -140,7 +144,7 @@ class SignController:
     def __init__(self, actions=None, confirm_frames=2, approach_speed=.3, stop_gap_m=.08,
                  front_overhang_m=.07, reaction_s=.3, deceleration=1.75, hold_s=None, ignore_s=4.,
                  stop_at_m=0., wheelbase=.36, front_half_width_m=.25, max_frame_age=1.,
-                 confirm_window=None, approach_deceleration=0., immediate_stop_m=0.):
+                 confirm_window=None, approach_deceleration=0., immediate_stop_m=0., max_lateral_m=None):
         """stop_at_m: onde a FRENTE do carro para em relacao a placa (0: na altura
         dela; negativo: antes)."""
         self.actions = {}
@@ -179,6 +183,11 @@ class SignController:
         self.last_pose = None     # ultima pose recebida (a da liberacao conta DISTINCT_TRAVEL_M)
         self.release_pose = None
         self.sign_weight = 0.
+        # Competicao: so estes IDs disparam a acao (None: todos); o controle arma o
+        # PARE final so depois da bifurcacao. max_lateral_m: placa aceita so se
+        # estiver a frente (|y| ate isto), e nao a de outro ramo, ao lado.
+        self.armed_ids = None
+        self.max_lateral_m = None if max_lateral_m is None else float(max_lateral_m)
 
     def _front(self, pose):
         x, y, th = pose
@@ -278,6 +287,11 @@ class SignController:
                 # interpolar. A geometria local basta com deslocamento pequeno.
                 capture_pose = pose
             for marker in confirmed:
+                if self.armed_ids is not None and marker.marker_id not in self.armed_ids:
+                    continue
+                if (self.max_lateral_m is not None and self.state == "LIVRE" and math.isfinite(marker.y)
+                        and abs(marker.y) > self.max_lateral_m):
+                    continue
                 action = self.actions.get(marker.marker_id)
                 match action:
                     case "pare":

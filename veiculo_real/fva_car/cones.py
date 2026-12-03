@@ -244,6 +244,14 @@ class ConeObservation(LineObservation):
     markers: tuple = ()
     marker_timestamp: float | None = None
     marker_scan: int | None = None
+    # Faixas amarelas no chao (competicao, prova 2): tuplas de
+    # fva_car.competition.Strip (x, y, angulo, comprimento, largura, saturacao).
+    strips: tuple = ()
+    # Ramo pedido pelo controle neste quadro ("esquerda"/"direita"/None).
+    branch_keep: str | None = None
+    # Competicao: cones deste quadro no chao, por COR e sem o filtro de ramo
+    # ((verdes Nx2), (vermelhos Nx2), eixo dianteiro): o modelo da rotatoria.
+    cone_ground: tuple | None = None
 
 
 
@@ -264,7 +272,8 @@ class RealConeDetector:
     """Adaptador metrico do MESMO detector utilizado pela interface HSV."""
     def __init__(self, calibration, settings=None, render_preview=False, processing_width=0, odometry=None,
                  classifier=None, corridor=None, line_fusion=False, refine_bases=True, cone_map=False,
-                 aruco_every=0, aruco_marker_m=0., aruco_marker_height_m=None):
+                 aruco_every=0, aruco_marker_m=0., aruco_marker_height_m=None, aruco_zoom_ids=(1,),
+                 strips=None):
         """classifier: caminho do modelo .onnx (com o .json ao lado) ou None.
 
         corridor: estimador do corredor (fva_car/corridor.py). None/False usa o
@@ -283,6 +292,14 @@ class RealConeDetector:
         (~1,3 ms a 640 px no notebook); 0 desliga. Entre buscas, o quadro repete
         as placas da ultima busca. aruco_marker_m: lado do quadrado preto do
         marcador (m); com ele, cada placa ganha a posicao no chao (camera_pose).
+        aruco_zoom_ids: IDs que justificam a segunda busca ampliada (placa pequena).
+
+        strips: faixas amarelas no chao (fva_car/competition.YellowStripDetector);
+        None desliga, dicionario passa ajustes (ex.: {"s_min": 45}).
+
+        Competicao: self.guidance (fva_car/competition.SharedGuidance, posto pelo
+        processo da visao) pede um ramo ("esquerda"/"direita") e reinicios do
+        estimador; os cones passam por competition.select_branch antes dele.
         """
         if not isinstance(calibration, GroundCalibration):
             raise ValueError('Cones requerem calibracao metrica da camera fixa.')
@@ -377,8 +394,19 @@ class RealConeDetector:
         if self.aruco_every > 0:
             from .aruco import ArucoDetector
             from .camera_pose import camera_pose
-            self.aruco = ArucoDetector()
+            self.aruco = ArucoDetector(zoom_ids=aruco_zoom_ids)
             self.camera_pose = camera_pose(self.full_homography, calibration.image_size)
+        # Competicao (fva_car/competition.py): faixas amarelas e ramo pedido pelo controle.
+        self.strips = None
+        if strips not in (None, False):
+            from .competition import YellowStripDetector
+            self.strips = YellowStripDetector(self.full_homography, calibration.image_size,
+                                              **({} if strips is True else dict(strips)))
+        self.guidance = None
+        self.guidance_resets = 0
+        self.branch_keep = None
+        self.branch_info = None
+        self.cone_ground = None
 
     def _find_markers(self, frame):
         """Busca ArUco a cada aruco_every quadros; None fora dos quadros de busca.
@@ -448,7 +476,18 @@ class RealConeDetector:
         prepared = {'found': found, 'refined': refined, 'seconds': time.perf_counter() - started}
         if markers is not False:
             prepared['markers'] = markers
+        if self.strips is not None:
+            prepared['strips'] = self._find_strips(frame)
         return prepared
+
+    def _find_strips(self, frame):
+        """Faixas amarelas (tuplas, para o pipe) na imagem cheia; () sem detector."""
+        if self.strips is None:
+            return ()
+        try:
+            return tuple(strip.to_tuple() for strip in self.strips.detect(frame))
+        except cv2.error:
+            return ()
 
     def _small(self, frame):
         return (frame if frame.shape[1::-1] == self.processing_size
@@ -487,6 +526,9 @@ class RealConeDetector:
             self._detect_markers(self._find_markers(frame) if found is False else found, timestamp)
             metadata.update(markers=self.markers, marker_timestamp=self.marker_timestamp,
                             marker_scan=self.marker_scan)
+        if self.strips is not None:
+            strips = prepared.get('strips')
+            metadata['strips'] = self._find_strips(frame) if strips is None else tuple(strips)
         started = time.perf_counter()
         motion = None
         if self.odometry is not None and self.last_timestamp is not None:
@@ -587,6 +629,10 @@ class RealConeDetector:
                 near = [p for points in self.map.slam.landmarks().values() for p in points
                         if -.2 < p[0] < 2.5 and abs(p[1]) < 1.5]
                 debug['map_cones'] = [[round(float(x), 3), round(float(y), 3)] for x, y in near]
+        if self.strips is not None and metadata.get('strips'):
+            debug['faixas'] = [list(strip) for strip in metadata['strips']]
+        if self.branch_info is not None:
+            debug['ramo'] = dict(self.branch_info)
         debug.update(status=reason, valid=bool(valid), estimated=bool(result.estimated),
                      recovery=bool(valid and recovery),
                      confidence=round(float(result.confidence), 3), branch=bool(result.branch),
@@ -602,7 +648,9 @@ class RealConeDetector:
             speed_limit=CONE_RECOVERY_SPEED if valid and recovery else speed_cap,
             speed_factor=speed_factor, path_dkappa=path_dkappa, one_border_curve=one_border_curve,
             reason=reason, debug=debug, min_lookahead_m=min_lookahead, lateral_sigma_m=sigma_e,
-            corridor_width_m=width, **corridor_fields(estimate), **metadata)
+            corridor_width_m=width, branch_keep=self.branch_keep,
+            cone_ground=self.cone_ground if self.guidance is not None else None,
+            **corridor_fields(estimate), **metadata)
         return self.with_preview(observation) if self.render_preview else observation
 
     def _corridor_sides(self, green, red, fallback):
@@ -631,8 +679,18 @@ class RealConeDetector:
         for color, points in (('green', result.green_points), ('red', result.red_points)):
             mapped = transform_points(points, homography) if len(points) else np.empty((0, 2))
             ground[color] = mapped[np.all(np.isfinite(mapped), axis=1)]
+        if self.guidance is not None:
+            self.cone_ground = tuple(tuple(map(tuple, np.round(ground[color], 3))) for color in ('green', 'red'))
         green_left, self.corridor_sides = self._corridor_sides(ground['green'], ground['red'], detector_side)
         left, right = (ground['green'], ground['red']) if green_left else (ground['red'], ground['green'])
+        keep = self._apply_guidance()
+        self.branch_info = None
+        if keep is not None:
+            # Competicao: so a borda de fora do ramo pedido e a outra borda a uma
+            # largura de pista dela (fva_car/competition.select_branch).
+            from .competition import select_branch
+            left, right, self.branch_info = select_branch(left, right, keep, self.corridor.nominal_width)
+            ground = ({'green': left, 'red': right} if green_left else {'green': right, 'red': left})
         pose_frame = motion is not None
         if motion is None:
             # Sem odometria: o deslocamento estimado pelo fluxo optico do piso,
@@ -643,6 +701,25 @@ class RealConeDetector:
             estimate = self.map.step(float(timestamp), ground['green'], ground['red'], green_left, motion,
                                      pose_frame, estimate, self.corridor._point_covariance)
         return estimate
+
+    def _apply_guidance(self):
+        """Le o pedido do controle (ramo e reinicio do estimador); devolve o ramo."""
+        if self.guidance is None:
+            self.branch_keep = None
+            return None
+        try:
+            keep, resets = self.guidance.read()
+        except (OSError, ValueError, TypeError):
+            return self.branch_keep
+        if resets != self.guidance_resets:
+            # Manobra (entrada/saida da rotatoria): o corredor a frente e outro.
+            self.guidance_resets = resets
+            self.corridor.reset()
+            self.sides = SideTracker()
+            if self.map is not None:
+                self.map.reset()
+        self.branch_keep = keep
+        return keep
 
     def roi_row(self):
         """Primeira linha util na grade de processamento: acima, so o que fica alem
@@ -679,6 +756,20 @@ class RealConeDetector:
                         cv2.polylines(image, [pixels[start:start+2]], False, color, 1, cv2.LINE_AA)
             cv2.putText(image, estimate.state, (6, image.shape[0]-8), cv2.FONT_HERSHEY_SIMPLEX, .5,
                         (255, 255, 255), 1, cv2.LINE_AA)
+        # Faixas amarelas (competicao): segmento azul no chao com o comprimento visivel.
+        strips = getattr(observation, 'strips', ()) or ()
+        if strips and self.corridor is not None:
+            from .competition import Strip
+            inverse = np.linalg.inv(self.corridor.homography)
+            for values in strips:
+                ends = np.asarray(Strip(*values[:6]).endpoints(), float)
+                pixels = transform_points(ends, inverse)
+                if np.all(np.isfinite(pixels)) and np.all(np.abs(pixels) < 1e4):
+                    a, b = (tuple(int(round(v)) for v in point) for point in pixels)
+                    cv2.line(image, a, b, (255, 80, 0), 3, cv2.LINE_AA)
+        if getattr(observation, 'branch_keep', None):
+            cv2.putText(image, f"RAMO: {observation.branch_keep}", (6, 16), cv2.FONT_HERSHEY_SIMPLEX, .5,
+                        (0, 255, 255), 1, cv2.LINE_AA)
         # Placas ArUco: quadrado magenta com o ID (coordenadas da imagem cheia).
         scale = image.shape[1]/float(self.calibration.image_size[0])
         for marker_id, cx, cy, side, *_ in getattr(observation, 'markers', ()) or ():

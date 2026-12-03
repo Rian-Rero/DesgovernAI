@@ -380,7 +380,8 @@ def pipelined_vision(vision_data, stop_event, detector, frames, workers, work_fr
 
 
 def _vision_main(connection, stop, mode, calibration_file, detector_kwargs, camera_settings, poses,
-                 camera_factory=None, shared_frames=None, cpu_cores=None, workers=(), work_frames=None):
+                 camera_factory=None, shared_frames=None, cpu_cores=None, workers=(), work_frames=None,
+                 guidance=None):
     """Processo filho: abre a camera, captura em thread e detecta."""
     # Ctrl+C chega ao grupo inteiro: so o processo principal decide parar.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -397,6 +398,8 @@ def _vision_main(connection, stop, mode, calibration_file, detector_kwargs, came
         detector = _build_detector(mode, calibration_file, detector_kwargs)
         if poses is not None:
             detector.odometry = poses
+        if guidance is not None:  # competicao: ramo e reinicios pedidos pelo controle
+            detector.guidance = guidance
         if camera_factory is None:
             from .camera import Camera
 
@@ -456,7 +459,7 @@ class VisionProcess:
     """
     def __init__(self, vision_data, mode, calibration_file, detector_kwargs=None,
                  camera_settings=None, poses=None, start_timeout=90., camera_factory=None, cpu_cores=None,
-                 workers=0, worker_cores=None):
+                 workers=0, worker_cores=None, guidance=None):
         """camera_factory: funcao de modulo (picklavel) que cria a camera; padrao Camera.
         workers: processos auxiliares para a etapa sem estado dos cones (pipeline); 0: sequencial.
         worker_cores: nucleos de cada auxiliar ([[...], ...]); None: os da visao."""
@@ -494,13 +497,14 @@ class VisionProcess:
             target=_vision_main, name="visao",
             args=(sender_end, self._stop, mode, str(calibration_file), dict(detector_kwargs or {}),
                   dict(camera_settings or {}), poses, camera_factory, self.shared_frames, cores,
-                  child_ends, self.work_frames),
+                  child_ends, self.work_frames, guidance),
             daemon=True)
         self._sender_end = sender_end
         self._child_ends = child_ends
         # Process.start() descarta os args: sem esta referencia a trava do
         # historico seria coletada (e o semaforo apagado) antes do filho abrir.
         self.poses = poses
+        self.guidance = guidance  # idem (memoria compartilhada do ramo pedido)
         self.receiver = None
         self.frames_received = 0
         self.frames_lost = 0
