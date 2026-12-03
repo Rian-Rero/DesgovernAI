@@ -847,15 +847,21 @@ class CompetitionSettings:
     fork_speed: float = .8          # manobra do Y sem a borda de fora do ramo a vista
     # Manobra com o caminho ja visto (ponta + borda de fora do ramo pedido): o Y e
     # quase reto, basta deslocar o carro para o lado da ponta, sem frear.
-    fork_fast_speed: float = 1.6
+    fork_fast_speed: float = 1.2    # 1,6 cortou a boca do ramo esquerdo rente aos cones (03/12)
     # Placa lida (nao o padrao): anda deslocado para o lado do ramo no tronco do Y,
     # assim a ponta passa ao lado quase sem virar. Limitado pela largura no seguidor.
-    side_offset_m: float = .15      # 0,3 deixou o carro rente aos cones na esquerda (03/12)
+    side_offset_m: float = 0.       # 0,3/0,15 deixaram o carro rente aos cones (03/12): fica no meio
+    # Guarda contra encostar: cone de borda (verde a esquerda, vermelho a direita)
+    # a menos de guard_gap_m do centro do carro, ate guard_range_m a frente,
+    # desloca a referencia para longe dele (no maximo guard_max_m).
+    guard_gap_m: float = .38
+    guard_range_m: float = 1.2
+    guard_max_m: float = .25
     fork_lookahead: float = .55     # mira a esta fracao da distancia ate a ponta (menor = vira mais forte)
     # Teto entre a placa lida e a ponta do Y. A placa e lida ja na largada, entao
     # vale para toda a reta: 1,0 deixou a prova inteira a 1 m/s (03/12). A ponta
     # aparece a ~2,8 m: de 1,5 para fork_speed cabe com folga (~0,8 m a 0,85 m/s^2).
-    fork_approach_speed: float = 1.8
+    fork_approach_speed: float = 1.5
     fork_max_m: float = 3.0         # manobra encerra depois deste percurso
     # Teto depois do Y ate o PARE: a placa (13 cm) so e vista a 2,0-2,7 m (03/12);
     # de 1,2 m/s o perfil de aproximacao para antes dela com folga.
@@ -1067,6 +1073,7 @@ class CompetitionController:
         s = self.settings
         th = pose[2] if pose is not None else None
         self.pose_now = pose
+        self.curvature_now = float(curvature) if math.isfinite(curvature) else 0.
         self._track_motion(th, speed, dt)
         wanted = tuple(BRANCH_IDS) if s.prova == 1 else EXIT_IDS
         self._read_signs(markers, wanted, messages)
@@ -1146,6 +1153,30 @@ class CompetitionController:
                 best = tip
         return best
 
+    def _cone_guard(self, observation):
+        """Deslocamento (m, esquerda +) que afasta o carro de um cone de borda perto
+        demais: verde a esquerda com y < guard_gap_m, vermelho a direita com -y < guard_gap_m."""
+        s = self.settings
+        if s.guard_gap_m <= 0. or observation is None:
+            return 0.
+        green, red = self._seen_cones(observation)
+        # lado de cada cone em relacao ao arco que o carro esta fazendo (nao a reta):
+        # dentro de uma curva os cones da borda de dentro ficam perto do eixo a frente
+        kappa = float(np.clip(getattr(self, "curvature_now", 0.), -.8, .8))
+        arc = lambda p: np.column_stack([p[:, 0], p[:, 1] - .5*kappa*p[:, 0]**2]) if len(p) else p
+        green, red = arc(green), arc(red)
+        push = 0.
+        ahead = lambda p: (p[:, 0] > .1) & (p[:, 0] < s.guard_range_m)
+        if len(green):
+            left = green[ahead(green) & (green[:, 1] > 0.)]
+            if len(left):
+                push -= max(0., s.guard_gap_m - float(np.min(left[:, 1])))
+        if len(red):
+            right = red[ahead(red) & (red[:, 1] < 0.)]
+            if len(right):
+                push += max(0., s.guard_gap_m + float(np.max(right[:, 1])))
+        return float(np.clip(push, -s.guard_max_m, s.guard_max_m))
+
     def _start_blind(self, observation, messages):
         """Sem corredor nenhum desde a largada: reto devagar ate os cones aparecerem."""
         s = self.settings
@@ -1185,7 +1216,7 @@ class CompetitionController:
                 gap = sign*(outer[:, 1] - tip[1])
                 near = (np.abs(outer[:, 0] - tip[0]) < 1.0) & (gap > .3) & (gap < 2.)
                 if np.any(near):
-                    self.fork_pass = float(np.clip(np.min(gap[near])/2., .3, s.fork_pass_m))
+                    self.fork_pass = float(np.clip(np.min(gap[near])/2., .3, 1.0))   # centro do ramo
             world = np.array([fx + c*tip[0] - sn*tip[1], fy + sn*tip[0] + c*tip[1]])
             if self.fork_tip is None:
                 self.fork_tip = world
@@ -1266,6 +1297,7 @@ class CompetitionController:
         offset = 0.
         if self.decision is not None and not self.locked and not self.fork_done:
             offset = sign*s.side_offset_m
+        offset += self._cone_guard(observation)
         limit = s.branch_speed if self.locked and s.branch_speed > 0. else math.inf
         if (not self.locked and not self.fork_done and self.decision is not None and s.fork_maneuver
                 and s.fork_approach_speed > 0.):

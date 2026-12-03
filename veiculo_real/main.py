@@ -705,6 +705,10 @@ def competition_config(config):
     aruco.update(every=1, zoom_ids=[0, 1, 2, 3, 4])
     config["aruco"] = aruco
     config["mission_commands"] = config.get("mission_commands", True)
+    # Competicao: carro no CENTRO do caminho (encostar/derrubar cone e penalidade).
+    # Sem abrir antes da curva nem cortar no apice; a compensacao do arrasto da
+    # traseira (racing_offtracking) continua, afastando o carro dos cones de dentro.
+    config["racing_line_m"], config["racing_apex_m"] = 0.0, 0.0
     return config, settings
 
 
