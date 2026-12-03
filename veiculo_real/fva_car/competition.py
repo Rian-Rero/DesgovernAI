@@ -854,6 +854,11 @@ class CompetitionSettings:
     # Guarda contra encostar: cone de borda (verde a esquerda, vermelho a direita)
     # a menos de guard_gap_m do centro do carro, ate guard_range_m a frente,
     # desloca a referencia para longe dele (no maximo guard_max_m).
+    # Boca do Y: o tronco alarga e o estimador entra em recuperacao (teto 0,35 m/s,
+    # ~1,7 s a 0,35-0,6 m/s em 03/12) mesmo com 3,6-4,5 m de caminho conhecido. Com a
+    # placa lida e o Y a frente, o teto da visao nao desce abaixo disto (0 desliga).
+    mouth_speed: float = .9
+    mouth_after_m: float = 2.0
     guard_gap_m: float = .38
     guard_range_m: float = 1.2
     guard_max_m: float = .25
@@ -940,6 +945,7 @@ class CompetitionCommand:
     keep: str | None = None           # ramo pedido a visao
     speed_limit: float = math.inf
     lane_offset: float = 0.           # m, esquerda +: lado do corredor pedido ao seguidor
+    vision_floor: float = 0.          # m/s: teto da visao (recuperacao) nao fica abaixo disto
     reset_follower: bool = False
     finished: bool = False
     messages: tuple = ()
@@ -1153,7 +1159,7 @@ class CompetitionController:
                 best = tip
         return best
 
-    def _cone_guard(self, observation):
+    def _cone_guard(self, observation, reach=None):
         """Deslocamento (m, esquerda +) que afasta o carro de um cone de borda perto
         demais: verde a esquerda com y < guard_gap_m, vermelho a direita com -y < guard_gap_m."""
         s = self.settings
@@ -1166,7 +1172,8 @@ class CompetitionController:
         arc = lambda p: np.column_stack([p[:, 0], p[:, 1] - .5*kappa*p[:, 0]**2]) if len(p) else p
         green, red = arc(green), arc(red)
         push = 0.
-        ahead = lambda p: (p[:, 0] > .1) & (p[:, 0] < s.guard_range_m)
+        reach = s.guard_range_m if reach is None else reach
+        ahead = lambda p: (p[:, 0] > .1) & (p[:, 0] < reach)
         if len(green):
             left = green[ahead(green) & (green[:, 1] > 0.)]
             if len(left):
@@ -1249,6 +1256,10 @@ class CompetitionController:
         speed = s.fork_fast_speed if known else s.fork_speed
         # mira ao lado da ponta; mais longe quanto mais rapido (volante suave a 1,6 m/s)
         aim_x, aim_y = max(.6 + .3*speed, s.fork_lookahead*tx), ty + sign*passing
+        # borda de fora do ramo chegando perto (o ramo dobra): afasta dela tambem
+        guard = self._cone_guard(observation, reach=1.8)   # trecho quase reto: olha mais longe
+        if guard:
+            aim_y += 2.*guard
         d2 = max(aim_x*aim_x + aim_y*aim_y, .25)
         steer = math.atan(2.*self.wheelbase*aim_y/d2)
         steer = float(np.clip(steer, -self.max_steer, self.max_steer))
@@ -1302,7 +1313,12 @@ class CompetitionController:
         if (not self.locked and not self.fork_done and self.decision is not None and s.fork_maneuver
                 and s.fork_approach_speed > 0.):
             limit = s.fork_approach_speed   # placa lida: o Y esta perto, chega devagar para virar
-        return CompetitionCommand(self.phase, keep=keep, speed_limit=limit, lane_offset=offset)
+        floor = 0.
+        if (s.mouth_speed > 0. and self.decision is not None and not self.locked and not self.fork_done
+                and self.odometer >= s.mouth_after_m):
+            floor = s.mouth_speed
+        return CompetitionCommand(self.phase, keep=keep, speed_limit=limit, lane_offset=offset,
+                                  vision_floor=floor)
 
     # ---- prova 2: rotatoria
     def _prova2(self, now, pose, speed, observation, pose_at, curvature, messages):

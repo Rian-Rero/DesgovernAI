@@ -1544,8 +1544,14 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                     sign_control["sign_hold"] = True
                 elif sign is not None and sign.state == "APROXIMANDO" and car.v > sign.speed_limit + .06:
                     sign_control["coast"] = True
+                if (comp is not None and comp.vision_floor > 0. and observation is not None
+                        and getattr(observation, "speed_limit", math.inf) < comp.vision_floor):
+                    # Boca do Y (prova 1): recuperacao do estimador sem frear a 0,35 m/s.
+                    seen = replace(observation, speed_limit=comp.vision_floor)
+                else:
+                    seen = observation
                 follower.apply(
-                    car, observation, clock(), obstacle_detected=obstacle_detected, **sign_control
+                    car, seen, clock(), obstacle_detected=obstacle_detected, **sign_control
                 )
                 control_status = f"Parada ArUco {sign.marker_id} travada" if sign_stopped else follower.status
                 if comp is not None:
