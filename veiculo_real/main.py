@@ -349,7 +349,7 @@ parameters = {
               "stop_deceleration": 0.85, "stop_reaction_s": 0.10, "immediate_stop_m": 0.12,
               # marker_height_m: altura do CENTRO do marcador (m). Com ela, a posicao
               # nao depende do tamanho (melhor para placa baixa). None: pelo tamanho.
-              "marker_m": 0.10, "marker_height_m": None, "stop_at_m": 0.0, "front_half_width_m": 0.25,
+              "marker_m": 0.13, "marker_height_m": None, "stop_at_m": 0.0, "front_half_width_m": 0.25,
               "hold_s": 5.0, "ignore_s": 4.0},
     # Depois de "Liberar parada", o ultrassom fica ignorado por isto (s): o carro
     # quase sempre parou encostado no cone, e sem a carencia travava de novo em
@@ -670,7 +670,7 @@ def aruco_marker_m(config):
     value = config.get("aruco")
     if not value:
         return 0.0
-    return float(value.get("marker_m", 0.10) or 0.0) if isinstance(value, dict) else 0.10
+    return float(value.get("marker_m", 0.13) or 0.0) if isinstance(value, dict) else 0.13
 
 
 def aruco_zoom_ids(config):
@@ -1824,7 +1824,7 @@ def main():
     parser.add_argument("--placa-altura", type=float, metavar="M",
                         help="Altura do CENTRO do ArUco acima do chao, em m: posicao da placa sem depender do tamanho")
     parser.add_argument("--placa-lado", type=float, metavar="M",
-                        help="Lado do quadrado preto do ArUco impresso, em m (padrao 0.10): da a distancia da placa")
+                        help="Lado do quadrado preto do ArUco impresso, em m (padrao 0.13): da a distancia da placa")
     parser.add_argument("--pare-segundos", type=float, metavar="S",
                         help="Na placa de PARE, segue sozinho depois de S segundos (padrao 5; 0 = so pelo botao)")
     parser.add_argument("--sem-imu", action="store_true",

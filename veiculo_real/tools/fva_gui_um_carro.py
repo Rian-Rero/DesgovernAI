@@ -93,7 +93,7 @@ MISSION_DEFAULTS = {
     "stanley_gain": "2.5",  # --stanley-gain (ganho k do Stanley; 2.5 e o padrao do main.py)
     "racing_line": "0.15",  # --abrir-curva (m para fora antes da curva; 0.15 e o padrao do main.py)
     "mission_time": "50",  # --tempo (s): a missao acaba sozinha depois disto
-    "marker_side_cm": "",  # --placa-lado (cm na GUI): lado do quadrado preto do ArUco
+    "marker_side_cm": "13",  # --placa-lado (cm na GUI): lado do quadrado preto do ArUco
     "marker_height_cm": "",  # --placa-altura (cm na GUI): altura do centro do ArUco
     "steer_left": "100",  # --esterco-esquerda (% do comando do servo nas curvas a esquerda)
     "steer_right": "100",  # --esterco-direita

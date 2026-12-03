@@ -301,7 +301,7 @@ class MissionTests(unittest.TestCase):
         self.assertIsNone(main.sign_controller(main.parameters, 'line'))
         self.assertEqual(signs.deceleration, main.parameters['aruco']['stop_deceleration'])
         self.assertLess(signs.braking_distance(1.), .8)
-        self.assertEqual(main.aruco_marker_m({'aruco': True}), .1)
+        self.assertEqual(main.aruco_marker_m({'aruco': True}), .13)
 
     def test_first_reading_far_away_keeps_going_but_close_stops_immediately(self):
         import main

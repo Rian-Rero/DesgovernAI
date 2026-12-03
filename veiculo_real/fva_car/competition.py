@@ -843,9 +843,12 @@ class CompetitionSettings:
     final_blind_speed: float = .3
     fork_maneuver: bool = True      # contorna a ponta do Y (divisor) pelo lado da placa
     fork_tip_range_m: float = 3.5   # ponta vista ate esta distancia a frente
-    fork_pass_m: float = .6         # passa a esta distancia lateral da ponta
-    fork_speed: float = .5
+    fork_pass_m: float = .75        # passa a esta distancia lateral da ponta
+    fork_speed: float = .6
+    fork_lookahead: float = .55     # mira a esta fracao da distancia ate a ponta (menor = vira mais forte)
+    fork_approach_speed: float = 1.0  # teto entre a placa lida e a ponta do Y (chega devagar para virar)
     fork_max_m: float = 3.0         # manobra encerra depois deste percurso
+    branch_speed: float = 1.0       # teto depois do Y (ramo final ate o PARE): para sem bater na placa
     stop_armed_from_start: bool = True   # PARE (ID 0) valendo desde a largada, mesmo sem ver o giro do ramo
     # Prova 2
     default_exit: int = 1        # sem placa vista ate entrar na rotatoria
@@ -1156,9 +1159,9 @@ class CompetitionController:
         sign = 1. if side == "esquerda" else -1.
         dx, dy = self.fork_tip[0] - fx, self.fork_tip[1] - fy
         tx, ty = c*dx + sn*dy, -sn*dx + c*dy          # ponta no referencial do carro
-        aim_x, aim_y = tx + .4, ty + sign*s.fork_pass_m   # um pouco alem da ponta, ao lado
-        if tx < -.2:                                    # ponta ja ficou para tras: abre para o ramo
-            aim_x, aim_y = 1.0, sign*.8
+        aim_x, aim_y = max(.6, s.fork_lookahead*tx), ty + sign*s.fork_pass_m   # ao lado da ponta, perto
+        if tx < .3:                                     # ponta ja ao lado/atras: abre para o ramo
+            aim_x, aim_y = .9, sign*.9
         d2 = max(aim_x*aim_x + aim_y*aim_y, .25)
         steer = math.atan(2.*self.wheelbase*aim_y/d2)
         steer = float(np.clip(steer, -self.max_steer, self.max_steer))
@@ -1200,7 +1203,11 @@ class CompetitionController:
         source = self.decision_source or "padrao (placa ainda nao vista)"
         self.status = (f"Percurso: ramo da {side} ({source})"
                        + (" | ramo tomado, PARE armado" if self.locked else ""))
-        return CompetitionCommand(self.phase, keep=keep)
+        limit = s.branch_speed if self.locked and s.branch_speed > 0. else math.inf
+        if (not self.locked and not self.fork_done and self.decision is not None and s.fork_maneuver
+                and s.fork_approach_speed > 0.):
+            limit = s.fork_approach_speed   # placa lida: o Y esta perto, chega devagar para virar
+        return CompetitionCommand(self.phase, keep=keep, speed_limit=limit)
 
     # ---- prova 2: rotatoria
     def _prova2(self, now, pose, speed, observation, pose_at, curvature, messages):
