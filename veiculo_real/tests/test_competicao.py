@@ -208,7 +208,7 @@ class ControllerTests(unittest.TestCase):
             t += .05
         self.assertFalse(command.hold)
         self.assertEqual(command.keep, "direita")
-        self.assertEqual(controller.armed_sign_ids, set())
+        self.assertEqual(controller.armed_sign_ids, {0})   # PARE valendo desde a largada (stop_armed_from_start)
         th = 0.
         for _ in range(40):   # vira para a direita (ramo tomado)
             th -= .02

@@ -841,6 +841,12 @@ class CompetitionSettings:
     # cone (fim da memoria), antes da placa (CoppeliaSim, simulador_prova1). 0 desliga.
     final_blind_m: float = 2.
     final_blind_speed: float = .3
+    fork_maneuver: bool = True      # contorna a ponta do Y (divisor) pelo lado da placa
+    fork_tip_range_m: float = 3.5   # ponta vista ate esta distancia a frente
+    fork_pass_m: float = .6         # passa a esta distancia lateral da ponta
+    fork_speed: float = .5
+    fork_max_m: float = 3.0         # manobra encerra depois deste percurso
+    stop_armed_from_start: bool = True   # PARE (ID 0) valendo desde a largada, mesmo sem ver o giro do ramo
     # Prova 2
     default_exit: int = 1        # sem placa vista ate entrar na rotatoria
     entry_speed: float = .6
@@ -953,7 +959,12 @@ class CompetitionController:
         self.still_since = None
         self.exit_trigger = ""
         self.last_strip_ahead = math.inf
-        self.armed_sign_ids = set()   # IDs que o SignController pode usar (PARE final)
+        self.fork_tip = None      # ponta do Y no referencial da odometria (eixo dianteiro)
+        self.fork_from = None
+        self.fork_done = False
+        self.pose_now = None
+        self.armed_sign_ids = ({0} if self.settings.prova == 1 and self.settings.stop_armed_from_start
+                               else set())   # IDs que o SignController pode usar (PARE final)
         self.virtual_count_heading = None
         self.last_marker_scan = None
         self.model = RoundaboutModel()
@@ -1034,6 +1045,7 @@ class CompetitionController:
         messages = []
         s = self.settings
         th = pose[2] if pose is not None else None
+        self.pose_now = pose
         self._track_motion(th, speed, dt)
         wanted = tuple(BRANCH_IDS) if s.prova == 1 else EXIT_IDS
         self._read_signs(markers, wanted, messages)
@@ -1064,7 +1076,7 @@ class CompetitionController:
         """Reto ate o PARE ja localizado quando o corredor acabou (cones antes da area)."""
         s = self.settings
         lost = observation is not None and getattr(observation, "errors", None) is None
-        if not (self.locked and s.final_blind_m > 0. and sign_state == "APROXIMANDO" and lost):
+        if not ((self.locked or 0 in self.armed_sign_ids) and s.final_blind_m > 0. and sign_state == "APROXIMANDO" and lost):
             if self.blind_from is not None and not lost:
                 self.blind_from = None
             return None
@@ -1078,6 +1090,80 @@ class CompetitionController:
             return CompetitionCommand(self.phase, keep=self.target)   # o seguidor, sem cones, para
         self.status = f"Aproximacao cega ate o PARE ({travelled:.2f}/{s.final_blind_m:.1f} m)"
         return CompetitionCommand(self.phase, override=(0., s.final_blind_speed), keep=self.target)
+
+    @staticmethod
+    def _seen_cones(observation):
+        """(verdes, vermelhos) do quadro, Nx2 no eixo dianteiro (x frente, y esquerda)."""
+        debug = getattr(observation, "debug", None) or {}
+        detection = debug.get("detection") or {}
+        def get(color):
+            points = (detection.get(color) or {}).get("m") or []
+            try:
+                return np.asarray(points, float).reshape(-1, 2)
+            except (TypeError, ValueError):
+                return np.empty((0, 2))
+        return get("green"), get("red")
+
+    def _fork_tip(self, side, observation):
+        """Ponta do Y no quadro: para a esquerda, vermelho com um verde a sua
+        direita (o divisor); para a direita, verde com um vermelho a sua esquerda."""
+        s = self.settings
+        green, red = self._seen_cones(observation)
+        if not len(green) or not len(red):
+            return None
+        if side == "esquerda":
+            tips, others, wrong = red, green, -1.   # verde deveria estar a esquerda do vermelho
+        else:
+            tips, others, wrong = green, red, 1.
+        best = None
+        for tip in tips:
+            if not (.3 < tip[0] <= s.fork_tip_range_m and abs(tip[1]) < 1.2):
+                continue
+            dx = np.abs(others[:, 0] - tip[0])
+            dy = wrong*(others[:, 1] - tip[1])
+            if np.any((dx < .8) & (dy > .1)) and (best is None or tip[0] < best[0]):
+                best = tip
+        return best
+
+    def _fork(self, side, observation, messages):
+        """Manobra da bifurcacao: com o ramo decidido, ao ver a ponta do Y, mira
+        fork_pass_m ao lado dela (lado da placa) ate o giro do ramo ser visto."""
+        s = self.settings
+        pose = self.pose_now
+        if not s.fork_maneuver or self.locked or self.fork_done or pose is None or self.phase != "PERCURSO":
+            return None
+        if self.decision is None:
+            return None
+        x, y, th = pose
+        c, sn = math.cos(th), math.sin(th)
+        fx, fy = x + self.wheelbase*c, y + self.wheelbase*sn
+        tip = self._fork_tip(side, observation)
+        if tip is not None:
+            world = np.array([fx + c*tip[0] - sn*tip[1], fy + sn*tip[0] + c*tip[1]])
+            if self.fork_tip is None:
+                self.fork_tip = world
+                self.fork_from = self.odometer
+                messages.append(f"bifurcacao: ponta do Y vista a {tip[0]:.1f} m (y {tip[1]:+.2f});"
+                                f" contornando pela {side}")
+            elif np.hypot(*(world - self.fork_tip)) < .6:
+                self.fork_tip = .7*self.fork_tip + .3*world
+        if self.fork_tip is None:
+            return None
+        if self.odometer - self.fork_from > s.fork_max_m:
+            self.fork_done = True
+            messages.append("bifurcacao: manobra encerrada pela distancia; seguidor retoma")
+            return None
+        sign = 1. if side == "esquerda" else -1.
+        dx, dy = self.fork_tip[0] - fx, self.fork_tip[1] - fy
+        tx, ty = c*dx + sn*dy, -sn*dx + c*dy          # ponta no referencial do carro
+        aim_x, aim_y = tx + .4, ty + sign*s.fork_pass_m   # um pouco alem da ponta, ao lado
+        if tx < -.2:                                    # ponta ja ficou para tras: abre para o ramo
+            aim_x, aim_y = 1.0, sign*.8
+        d2 = max(aim_x*aim_x + aim_y*aim_y, .25)
+        steer = math.atan(2.*self.wheelbase*aim_y/d2)
+        steer = float(np.clip(steer, -self.max_steer, self.max_steer))
+        self.status = f"Bifurcacao: contornando a ponta do Y pela {side} (ponta a {tx:.1f} m, {ty:+.2f})"
+        return CompetitionCommand(self.phase, override=(steer, s.fork_speed), keep=side)
 
     def _prova1(self, now, speed, sign_state, messages, observation=None):
         s = self.settings
@@ -1108,6 +1194,9 @@ class CompetitionController:
         blind = self._final_blind(sign_state, observation, messages)
         if blind is not None:
             return blind
+        fork = self._fork(side, observation, messages)
+        if fork is not None:
+            return fork
         source = self.decision_source or "padrao (placa ainda nao vista)"
         self.status = (f"Percurso: ramo da {side} ({source})"
                        + (" | ramo tomado, PARE armado" if self.locked else ""))
