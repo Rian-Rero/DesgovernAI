@@ -935,8 +935,8 @@ class CompetitionSettings:
         if unknown:
             raise ValueError("Ajuste de competicao desconhecido: " + ", ".join(sorted(unknown)))
         settings = cls(**value)
-        if settings.prova not in (1, 2):
-            raise ValueError("competition.prova deve ser 1 ou 2")
+        if settings.prova not in (1, 2, 3):
+            raise ValueError("competition.prova deve ser 1, 2 ou 3")
         if settings.default_branch not in ("esquerda", "direita"):
             raise ValueError("default_branch deve ser esquerda ou direita")
         if settings.default_exit not in (1, 2, 3, 4):
@@ -1107,7 +1107,7 @@ class CompetitionController:
         self.observation_now = observation
         self.curvature_now = float(curvature) if math.isfinite(curvature) else 0.
         self._track_motion(th, speed, dt)
-        wanted = tuple(BRANCH_IDS) if s.prova == 1 else EXIT_IDS
+        wanted = tuple(BRANCH_IDS) if s.prova == 1 else (EXIT_IDS if s.prova == 2 else ())
         self._read_signs(markers, wanted, messages)
         command = None
         if self.phase == "LARGADA":
@@ -1121,11 +1121,15 @@ class CompetitionController:
                     self.start_front = np.array([pose[0] + self.wheelbase*math.cos(pose[2]),
                                                  pose[1] + self.wheelbase*math.sin(pose[2])])
                     self.model.prior = (self.start_front.copy(), float(pose[2]))
-                self._set_phase("PERCURSO" if s.prova == 1 else "ENTRADA_RETA", now, messages)
+                self._set_phase({1: "PERCURSO", 2: "ENTRADA_RETA"}.get(s.prova, "CORRIDA"), now, messages)
             else:
                 self.status = ("Largada: obstaculo a frente, carro parado" if state == "PRONTO"
                                else "Largada: esperando o obstaculo aparecer a frente")
                 command = CompetitionCommand(self.phase, hold=True)
+        if command is None and s.prova == 3:
+            # Prova 3 (corrida): exatamente o main.py normal depois da largada.
+            self.status = f"Corrida: seguindo a pista ({self.odometer:.1f} m)"
+            command = CompetitionCommand(self.phase)
         if command is None:
             command = (self._prova1(now, speed, sign_state, messages, observation) if s.prova == 1
                        else self._prova2(now, pose, speed, observation, pose_at, curvature, messages))
@@ -1758,7 +1762,7 @@ class CompetitionController:
 
     def log_values(self):
         phases = ("LARGADA", "PERCURSO", "PARADA_FINAL", "ENTRADA_RETA", "ENTRADA_CURVA", "CIRCULANDO",
-                  "SAINDO", "POS_SAIDA", "PARANDO", "FIM")
+                  "SAINDO", "POS_SAIDA", "PARANDO", "FIM", "CORRIDA")
         target = self.target
         return dict(comp_phase=float(phases.index(self.phase)) if self.phase in phases else math.nan,
                     comp_heading_deg=math.degrees(self.heading), comp_odometer_m=self.odometer,

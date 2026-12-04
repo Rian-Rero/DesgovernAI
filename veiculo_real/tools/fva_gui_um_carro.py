@@ -288,6 +288,7 @@ COMPETITION_DEFAULTS = {
 }
 COMPETITION_FLAGS = {
     1: (("branch_default", "--ramo-padrao", str), ("stop_before_cm", "--parar-antes", lambda v: f"{float(v)/100:g}")),
+    3: (),
     2: (("exit_default", "--saida-padrao", str), ("roundabout_speed", "--vel-rotatoria", float),
         ("maneuver_speed", "--vel-manobra", float), ("lane_width", "--largura-faixa", float),
         ("start_gap", "--largada-borda", float),
@@ -319,6 +320,7 @@ COMPETITION_STEPS = {
     2: (("Largada", ("LARGADA",)), ("Entrada", ("ENTRADA_RETA", "ENTRADA_CURVA")),
         ("Rotatória", ("CIRCULANDO",)), ("Saída", ("SAINDO",)), ("Acesso", ("POS_SAIDA", "PARANDO")),
         ("Fim", ("FIM",))),
+    3: (("Largada", ("LARGADA",)), ("Corrida", ("CORRIDA",))),
 }
 # Fase do main.py -> (titulo grande, cor).
 COMPETITION_PHASES = {
@@ -332,8 +334,9 @@ COMPETITION_PHASES = {
     "POS_SAIDA": ("Seguindo o acesso", "#1a8f47"),
     "PARANDO": ("Parando", "#1f6fd1"),
     "FIM": ("Prova concluída", "#1f6fd1"),
+    "CORRIDA": ("Correndo", "#1a8f47"),
 }
-COMPETITION_TITLES = {"1": "Prova 1 · Bifurcação", "2": "Prova 2 · Rotatória"}
+COMPETITION_TITLES = {"1": "Prova 1 · Bifurcação", "2": "Prova 2 · Rotatória", "3": "Prova 3 · Corrida"}
 COMPETITION_DECISION_RE = re.compile(r"placa ArUco (\d) confirmada[^:]*:\s*(ramo da \w+|saida \d)")
 COMPETITION_DEFAULT_RE = re.compile(r"usando a saida padrao (\d)")
 COMPETITION_SIM_RE = re.compile(r"(\d+)/(\d+) tentativas corretas; toques no total: (\d+)")
@@ -388,10 +391,15 @@ def build_competition_command(competition: dict, mission: dict = None) -> str:
     Campo invalido levanta ValueError com o nome do campo."""
     c = {**COMPETITION_DEFAULTS, **(competition or {})}
     prova = int(c["prova"])
-    if prova not in (1, 2):
-        raise ValueError("Prova deve ser 1 ou 2 (a 3 usa a aba Comandos)")
-    options = {**MISSION_DEFAULTS, **(mission or {}), "navigation": "cones", "aruco": True,
-               "speed": f"{_number(c['speed']):g}", "mission_time": f"{_number(c['time']):g}"}
+    if prova not in (1, 2, 3):
+        raise ValueError("Prova deve ser 1, 2 ou 3")
+    if prova == 3:
+        # Corrida: as opcoes da aba Comandos como estao (igual ao main.py), so a largada.
+        options = {**MISSION_DEFAULTS, **(mission or {}),
+                   "speed": f"{_number(c['speed']):g}", "mission_time": f"{_number(c['time']):g}"}
+    else:
+        options = {**MISSION_DEFAULTS, **(mission or {}), "navigation": "cones", "aruco": True,
+                   "speed": f"{_number(c['speed']):g}", "mission_time": f"{_number(c['time']):g}"}
     parts = [build_main_command(options), f"--prova {prova}",
              f"--largada-perto {_number(c['start_near']):g}",
              f"--largada-confirma {_number(c['start_confirm']):g}"]
@@ -417,6 +425,8 @@ def competition_sim_command(competition: dict, python: str = sys.executable, see
     optimize: procura a entrada e a antecipacao da saida (--otimizar)."""
     c = {**COMPETITION_DEFAULTS, **(competition or {})}
     prova = int(c["prova"])
+    if prova == 3:
+        raise ValueError("A prova 3 (corrida) não tem simulador: é o main.py normal")
     width = _number(c["sim_width"]) if prova == 1 else (_number(c["lane_width"]) or .9)
     argv = [python, "-u", "tools/pista_competicao.py", "--prova", str(prova),
             "--sementes", str(int(3 if optimize else seeds)),
@@ -2407,15 +2417,17 @@ class RsyncGUI(tk.Tk):
         self.comp_prova_buttons = {}
         for column, (value, title, subtitle) in enumerate((
                 ("1", "① Bifurcação", "placa escolhe o ramo"),
-                ("2", "② Rotatória", "placa escolhe a saída"))):
+                ("2", "② Rotatória", "placa escolhe a saída"),
+                ("3", "③ Corrida", "main.py + largada"))):
             button = tk.Button(selector, text=f"{title}\n{subtitle}", font=("Arial", 12, "bold"), relief="flat",
                                justify="center", padx=8, pady=8, cursor="hand2", borderwidth=0,
                                command=lambda value=value: v["prova"].set(value))
-            button.grid(row=0, column=column, sticky="ew", padx=(0, 6) if column == 0 else (6, 0))
+            button.grid(row=0, column=column, sticky="ew", padx=3)
             selector.columnconfigure(column, weight=1, uniform="prova")
             self.comp_prova_buttons[value] = button
         ttk.Label(settings, style="CompHint.TLabel", wraplength=440, justify="left",
-                  text="Prova 3 (surpresa): use a aba Comandos.").pack(anchor="w", pady=(0, 8))
+                  text="Prova 3 (corrida): roda o main.py com as opções da aba Comandos; "
+                       "o carro só larga quando o obstáculo da frente for retirado.").pack(anchor="w", pady=(0, 8))
 
         ########################################
         # Largada e tempo (todas as provas)
