@@ -693,11 +693,12 @@ def competition_config(config):
     from fva_car.competition import CompetitionSettings
 
     settings = CompetitionSettings.from_value(value)
-    if settings.prova == 3:
+    if settings.prova in (3, 4):
         # Corrida: a configuracao do main.py como esta; so a largada pelo obstaculo
-        # e os lados da pista fixos (equipe, 03/12: verde a esquerda, vermelho a direita).
+        # e os lados da pista fixos (equipe, 03/12): prova 3 verde a esquerda e
+        # vermelho a direita; prova 4 igual com as cores invertidas.
         config = dict(config)
-        config["cone_green_left"] = True
+        config["cone_green_left"] = settings.prova == 3
         return config, settings
     if config.get("navigation_mode", "cones") != "cones":
         raise ValueError("A competicao usa navegacao por cones (--navigation cones).")
@@ -1326,7 +1327,7 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
             competition = CompetitionController(competition_settings, wheelbase=float(config["wheelbase"]),
                                                 steering_response=float(config.get("steering_response", 1.0)))
             if signs is not None:
-                signs.armed_ids = (None if competition_settings.prova == 3 else set(competition.armed_sign_ids))
+                signs.armed_ids = (None if competition_settings.prova in (3, 4) else set(competition.armed_sign_ids))
             print(f"PROVA {competition_settings.prova}: programa pronto; esperando o obstaculo da largada"
                   " (o carro fica parado ate ele ser retirado)", flush=True)
         command_check = -math.inf
@@ -1411,7 +1412,7 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
                                         marker_samples, poses, sign)
                 guidance.set(comp.keep, competition.resets)
                 if signs is not None:
-                    signs.armed_ids = (None if competition_settings.prova == 3 else set(competition.armed_sign_ids))
+                    signs.armed_ids = (None if competition_settings.prova in (3, 4) else set(competition.armed_sign_ids))
                 for message in comp.messages:
                     print(f"PROVA {competition_settings.prova}: {message}", flush=True)
                 if start_t is None and comp.phase != "LARGADA":
@@ -1884,7 +1885,7 @@ def main():
     parser.add_argument("--navigation", choices=("line", "cones"),
                         help="cones: somente cones (padrao); line: somente linha amarela")
     prova = parser.add_argument_group("Copa FVA 2026/2 (fva_car/competition.py, README_competicao.md)")
-    prova.add_argument("--prova", type=int, choices=(1, 2, 3),
+    prova.add_argument("--prova", type=int, choices=(1, 2, 3, 4),
                        help="1: bifurcacao com ArUco; 2: rotatoria. Largada pela retirada do obstaculo")
     prova.add_argument("--largada-perto", type=float, metavar="M",
                        help="Obstaculo da largada: presente se o ultrassom ler ate M (padrao 0.6)")
@@ -2098,7 +2099,7 @@ def main():
             competition["roundabout_model"] = False
         settings["competition"] = competition
         settings["obstacle_stop"] = bool(args.parar_obstaculo)
-        if settings.get("aruco") is False and args.prova != 3:
+        if settings.get("aruco") is False and args.prova not in (3, 4):
             parser.error("A competicao precisa das placas ArUco (tire --sem-aruco)")
         if args.parar_antes is not None:
             if not -.5 <= args.parar_antes <= 1.:

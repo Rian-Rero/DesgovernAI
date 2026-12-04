@@ -935,8 +935,8 @@ class CompetitionSettings:
         if unknown:
             raise ValueError("Ajuste de competicao desconhecido: " + ", ".join(sorted(unknown)))
         settings = cls(**value)
-        if settings.prova not in (1, 2, 3):
-            raise ValueError("competition.prova deve ser 1, 2 ou 3")
+        if settings.prova not in (1, 2, 3, 4):
+            raise ValueError("competition.prova deve ser 1, 2, 3 ou 4")
         if settings.default_branch not in ("esquerda", "direita"):
             raise ValueError("default_branch deve ser esquerda ou direita")
         if settings.default_exit not in (1, 2, 3, 4):
@@ -1126,8 +1126,8 @@ class CompetitionController:
                 self.status = ("Largada: obstaculo a frente, carro parado" if state == "PRONTO"
                                else "Largada: esperando o obstaculo aparecer a frente")
                 command = CompetitionCommand(self.phase, hold=True)
-        if command is None and s.prova == 3:
-            # Prova 3 (corrida): exatamente o main.py normal depois da largada.
+        if command is None and s.prova in (3, 4):
+            # Provas 3 e 4 (corrida): exatamente o main.py normal depois da largada.
             self.status = f"Corrida: seguindo a pista ({self.odometer:.1f} m)"
             command = CompetitionCommand(self.phase)
         if command is None:
