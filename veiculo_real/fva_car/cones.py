@@ -655,6 +655,11 @@ class RealConeDetector:
 
     def _corridor_sides(self, green, red, fallback):
         """Verde a esquerda? Pela geometria dos cones deste quadro, com histerese."""
+        fixed = getattr(self, "fixed_green_left", None)
+        if fixed is not None:
+            # lados da pista dados pela equipe (prova 3: verde a esquerda, vermelho a direita)
+            return bool(fixed), {'green_left': bool(fixed), 'separation_m': None, 'paired': False,
+                                 'flipped': False, 'source': 'fixo', 'contrary': 0}
         green_left, info, flipped = self.sides.update(green, red, self.corridor, fallback)
         if flipped:
             handle_side_flip(self.corridor, info, self.map)

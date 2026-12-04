@@ -694,7 +694,10 @@ def competition_config(config):
 
     settings = CompetitionSettings.from_value(value)
     if settings.prova == 3:
-        # Corrida: a configuracao do main.py como esta; so a largada pelo obstaculo.
+        # Corrida: a configuracao do main.py como esta; so a largada pelo obstaculo
+        # e os lados da pista fixos (equipe, 03/12: verde a esquerda, vermelho a direita).
+        config = dict(config)
+        config["cone_green_left"] = True
         return config, settings
     if config.get("navigation_mode", "cones") != "cones":
         raise ValueError("A competicao usa navegacao por cones (--navigation cones).")
@@ -1058,6 +1061,10 @@ def run_mission(settings=None, display=False, car_factory=None, clock=time.monot
             aruco_zoom_ids=aruco_zoom_ids(config),
             strips=strip_settings(config, competition_settings),
         )
+        if config.get("cone_green_left") is not None:
+            detector.fixed_green_left = bool(config["cone_green_left"])
+            print("Cones: lados fixos (verde a " + ("esquerda" if detector.fixed_green_left else "direita")
+                  + ")", flush=True)
         if detector.classifier is not None:
             print(f"Cones: classificador {detector.classifier.path}", flush=True)
         calibration_warnings = cone_calibration_warnings(calibration, detector)
