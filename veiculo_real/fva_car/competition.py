@@ -899,6 +899,14 @@ class CompetitionSettings:
     entry_side_clear_m: float = .9  # cone a direita a menos disto a frente adia a curva ate passar dele
     entry_front_m: float = .9       # cone bem a frente (ilha) a menos disto: vira ja
     roundabout_speed: float = .6
+    # Rotatoria pelo rumo (IMU) + cones (03/12 21:18: o circulo ajustado na pista real
+    # pulava R 2,1-4,0 m e o carro foi reto ate bater na saida). Curvatura do meio da
+    # faixa (raio medido) e a visao corrige: vermelho de fora perto -> mais a esquerda,
+    # verde da ilha perto -> mais a direita. Saida N quando o rumo chega a (N-1)*90 graus.
+    ring_heading_mode: bool = True
+    ring_lane_radius_m: float = 1.95  # centro da rotatoria ate o meio da faixa (ajustes 20:57/21:18: ilha 1,26-1,33 + 1,28/2)
+    ring_cone_gain: float = 1.2       # rad de esterco por m de cone dentro da folga
+    ring_exit_lead_deg: float = 25.   # comeca a saida antes do rumo (N-1)*90 (simulador: 15 -> 12 toques, 25 -> 0)
     ring_steer_min: float = .4      # esterco na rotatoria entre min*ff e max*ff (ff = atan(L/raio da faixa))
     ring_steer_max: float = 2.2
     roundabout_accel: float = .8    # aceleracao lateral maxima na rotatoria (m/s^2)
@@ -1454,12 +1462,18 @@ class CompetitionController:
         if self.phase == "CIRCULANDO":
             self.min_heading = min(self.min_heading, self.heading)
             ahead = self._count_strips(now, pose, observation, pose_at, curvature, messages)
-            modelled = s.roundabout_model and self.model.ready and self.start_front is not None
-            if modelled:
+            if s.ring_heading_mode:
+                command = self._circulate_heading(now, pose, exit_number, messages)
+                if command is not None:
+                    return command
+                modelled = None   # saida ja iniciada pelo rumo
+            else:
+                modelled = s.roundabout_model and self.model.ready and self.start_front is not None
+            if self.phase == "CIRCULANDO" and modelled:
                 command = self._circulate_model(now, pose, speed, exit_number, messages)
                 if command is not None:
                     return command
-            else:
+            elif self.phase == "CIRCULANDO":
                 trigger = self._legacy_exit_trigger(exit_number, ahead, messages)
                 if not trigger:
                     strip_text = f"; proxima faixa a {ahead:.2f} m" if math.isfinite(ahead) else ""
@@ -1666,6 +1680,21 @@ class CompetitionController:
                        f" {exit_number} ({self.exit_angle_source}) | R fora {self.model.outer:.2f} m, faixa"
                        f" {lane:.2f} m | faixas cruzadas {self.counter.count}")
         return CompetitionCommand(self.phase, override=(steer, target), keep="esquerda")
+
+    def _circulate_heading(self, now, pose, exit_number, messages):
+        s = self.settings
+        exit_heading = math.radians((exit_number - 1)*90. - s.ring_exit_lead_deg)
+        if self.heading >= exit_heading:
+            self.exit_heading_world = math.nan
+            self._start_exit(now, f"rumo {math.degrees(self.heading):+.0f} graus (saida {exit_number})",
+                             exit_number, pose, messages)
+            return None
+        ff = math.atan(self.wheelbase/max(s.ring_lane_radius_m, .5))
+        push = self._cone_guard(getattr(self, "observation_now", None), ground_fallback=True)
+        steer = float(np.clip(ff + s.ring_cone_gain*push, 0., self.max_steer))
+        self.status = (f"Rotatoria (rumo): {math.degrees(self.heading):+.0f}/{math.degrees(exit_heading):+.0f}"
+                       f" graus ate a saida {exit_number} | cones {push:+.2f} m")
+        return CompetitionCommand(self.phase, override=(steer, s.roundabout_speed), keep="esquerda")
 
     def _legacy_exit_trigger(self, exit_number, ahead, messages):
         """Sem o circulo: faixas contadas e rumo acumulado (odometria)."""
