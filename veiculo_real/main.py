@@ -699,6 +699,9 @@ def competition_config(config):
         # vermelho a direita; prova 4 igual com as cores invertidas.
         config = dict(config)
         config["cone_green_left"] = settings.prova == 3
+        # Sem cones a vista o carro NAO corta o acelerador (03/12: parou antes da
+        # chegada); segue na velocidade da prova com o ultimo esterco ate alguem pegar.
+        config["keep_running_on_loss"] = True
         return config, settings
     if config.get("navigation_mode", "cones") != "cones":
         raise ValueError("A competicao usa navegacao por cones (--navigation cones).")

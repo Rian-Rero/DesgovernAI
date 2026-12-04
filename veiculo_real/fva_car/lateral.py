@@ -976,6 +976,10 @@ class RealStanleyFollower:
         # Uma parada ArUco pode fazer o estimador perder o corredor. Memoriza
         # a roda antes de parar e usa esse comando ate a faixa voltar valida.
         self.sign_hold_steer = None
+        # Provas 3/4 (corrida, 03/12): sem cones e sem caminho visto, NAO corta o
+        # acelerador; segue na ultima velocidade e esterco ate alguem pegar o carro.
+        self.keep_running_on_loss = bool(self.settings.get('keep_running_on_loss', False))
+        self.last_run_vref = 0.
         self.sign_hold_active = False
         # Placa de PARE em curva (ensaios de 01/12): parado, o estimador continua
         # recebendo quadros de um angulo fixo e o rumo do caminho deriva (-0,6 a
@@ -1164,7 +1168,10 @@ class RealStanleyFollower:
                 # Perda pela distancia com os tetos antigos: so precisa parar
                 # dentro do caminho ja visto (sem rampa por quadros).
                 known = self.known_now if math.isfinite(self.known_now) else self.known_default
-                candidates.append((self._known_speed(known), 'caminho_conhecido'))
+                known_speed = self._known_speed(known)
+                if self.keep_running_on_loss and holding:
+                    known_speed = max(known_speed, float(self.reference))
+                candidates.append((known_speed, 'caminho_conhecido'))
             elif holding and self.loss_speed_ramp:
                 # Fracao consumida da tolerancia (quadros ou tempo, o que vier antes).
                 grace = min(self.loss_ramp_grace, .9*self.loss_tolerance)
@@ -1182,7 +1189,10 @@ class RealStanleyFollower:
             hard += [(speed_limit, 'teto_visao'), (self.line_speed_limit, 'teto_visao')]
         else:
             known = self.known_now if math.isfinite(self.known_now) else self.known_default
-            candidates.append((self._known_speed(known, 0. if holding else self._known_end()), 'caminho_conhecido'))
+            known_speed = self._known_speed(known, 0. if holding else self._known_end())
+            if self.keep_running_on_loss and holding:
+                known_speed = max(known_speed, float(self.reference))   # corrida sem cones: nao freia no fim do visto
+            candidates.append((known_speed, 'caminho_conhecido'))
             if self.curve_state_factor and self.one_border_curve and self.line_speed_factor < 1.:
                 base = current()
                 candidates.append((max(min(self.min_speed, base), base*self.line_speed_factor), 'fator_estado'))
@@ -1745,6 +1755,8 @@ class RealStanleyFollower:
                 car.set_u(0.)
             else:
                 car.set_vel(target)
+            if math.isfinite(float(car.vref)) and car.vref > .05:
+                self.last_run_vref = float(car.vref)
             active = bool(getattr(car, 'encoder_valid', True))
             stanley_speed = car.vref if self.use_vref else self._filter_measured_speed(car.v, car.dt)
             if not sign_hold and self.sign_resume_left > 0.:
@@ -1817,7 +1829,14 @@ class RealStanleyFollower:
                           and not car.emergencia and not obstacle_detected
                           and getattr(car, 'encoder_valid', True)
                           and not reverse_gear and not reverse_requested and not moving_backward)
-        if not active:
+        keep_running = path_exhausted and self.keep_running_on_loss and self.last_run_vref > .05
+        if keep_running:
+            car.set_vel(self.last_run_vref)
+            self.speed_reason = 'parado'   # codigo de log existente; o status diz que segue andando
+            steer = self.controller.steer
+            car.set_steer(self.steering_sign * steer)
+            self._record_command(now, steer)
+        elif not active:
             car._set_ref(0.)
             car.vel_error_integral = 0.
             car.set_u(0.)
@@ -1842,7 +1861,10 @@ class RealStanleyFollower:
                 self._record_command(now, 0.)
                 self.reset(restart_steering=not finite_sample or car.v <= .08)
                 steer = 0.
-        if path_exhausted:
+        if keep_running:
+            self.status = (f'Corrida: sem cones, seguindo a {self.last_run_vref:.2f} m/s com o ultimo esterco'
+                           ' (acelerador NAO cortado)')
+        elif path_exhausted:
             self.status = 'Caminho ja visto esgotado sem cones: acelerador cortado, esterco mantido ate parar'
         elif active and self.sign_trusting:
             self.status = (f'Placa de PARE: seguindo a curva tracada antes da parada'

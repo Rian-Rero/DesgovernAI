@@ -115,6 +115,17 @@ class LossByDistanceTests(unittest.TestCase):
         drive.step(seen=False)
         self.assertEqual(drive.car.st, 0.)   # parado: agora sim neutraliza
 
+    def test_race_keeps_throttle_and_steering_when_the_seen_path_ends(self):
+        """Provas 3/4 (03/12): sem cones o carro segue andando ate alguem pegar."""
+        drive = Drive(follower(keep_running_on_loss=True), known=.9)
+        for _ in range(10):
+            drive.step()
+        for _ in range(100):
+            steer = drive.step(seen=False) and drive.steer
+        self.assertGreater(drive.car.vref, .5)
+        self.assertIn('Corrida: sem cones', drive.follow.status)
+        self.assertGreater(abs(drive.steer), .02)
+
     def test_old_frame_policy_still_available(self):
         drive = Drive(follower(loss_policy='quadros'))
         for _ in range(10):
