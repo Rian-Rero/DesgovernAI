@@ -894,11 +894,13 @@ class CompetitionSettings:
     entry_from_model: bool = False  # entrada calculada pelo circulo ajustado de fora (experimental)
     # Reta da largada pela visao (03/12 20:33: largada-borda ficou 0,25 m no acesso
     # comprido e o carro virou a direita no meio do corredor, derrubando os cones).
-    entry_vision: bool = True       # na reta segue o corredor do acesso com a visao
-    entry_straight_speed: float = .9
+    entry_vision: bool = False      # True: reta pelo seguidor (simulador 03/12: com a ilha a vista 12 toques; reta cega medida 0)
+    entry_straight_speed: float = .6
     entry_side_clear_m: float = .9  # cone a direita a menos disto a frente adia a curva ate passar dele
     entry_front_m: float = .9       # cone bem a frente (ilha) a menos disto: vira ja
-    roundabout_speed: float = 1.0
+    roundabout_speed: float = .6
+    ring_steer_min: float = .4      # esterco na rotatoria entre min*ff e max*ff (ff = atan(L/raio da faixa))
+    ring_steer_max: float = 2.2
     roundabout_accel: float = .8    # aceleracao lateral maxima na rotatoria (m/s^2)
     lane_width_m: float = 0.        # largura da faixa da rotatoria; 0 = medida (ilha ou estimador)
     roundabout_model: bool = True   # seguir o circulo ajustado (False: so o seguidor de cones)
@@ -1655,6 +1657,11 @@ class CompetitionController:
             target = min(target, s.exit_speed)  # ja desacelerando para a manobra
         lookahead = float(np.clip(.35 + .3*abs(speed if math.isfinite(speed) else 0.), .35, .9))
         steer = circle_pursuit(pose, center, lane, lookahead, self.wheelbase, self.response, self.max_steer)
+        # Anti-horario: sempre virando a esquerda perto da curvatura da faixa. Com o
+        # centro ajustado errado o pure pursuit mandou a direita (03/12 20:57: o carro
+        # saiu da rotatoria derrubando cones). Correcao limitada em volta do feedforward.
+        ff = math.atan(self.wheelbase/max(lane, .5))
+        steer = float(np.clip(steer, s.ring_steer_min*ff, min(self.max_steer, s.ring_steer_max*ff)))
         self.status = (f"Rotatoria: {math.degrees(ring):.0f}/{math.degrees(start):.0f} graus ate a saida"
                        f" {exit_number} ({self.exit_angle_source}) | R fora {self.model.outer:.2f} m, faixa"
                        f" {lane:.2f} m | faixas cruzadas {self.counter.count}")

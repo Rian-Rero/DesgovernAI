@@ -267,10 +267,10 @@ COMPETITION_DEFAULTS = {
     "branch_default": "esquerda",  # --ramo-padrao (prova 1, sem placa)
     "stop_before_cm": "15",    # --parar-antes (prova 1): frente do carro antes da placa ID 0
     "exit_default": "1",       # --saida-padrao (prova 2, sem placa)
-    "roundabout_speed": "1.0", # --vel-rotatoria
+    "roundabout_speed": "0.6", # --vel-rotatoria (03/12: 1,0 saiu batendo)
     "maneuver_speed": "0.6",   # --vel-manobra (entrada e saida)
     "lane_width": "1.28",      # --largura-faixa: medida na pista da Copa 03/12 (1,25-1,30 m)
-    "start_gap": "0.25",       # --largada-borda: frente do carro ate a borda da rotatoria (MEDIR)
+    "start_gap": "1.0",        # --largada-borda: medido na pista da Copa 03/12
     "entry_straight": "auto",  # --entrada-reta (auto = largada-borda - 0,15 m)
     "entry_angle": "60",       # --entrada-angulo
     "entry_radius": "1.0",     # --entrada-raio
